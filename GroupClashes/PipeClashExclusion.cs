@@ -9,31 +9,14 @@ namespace SmartGroupClashes
     /// <summary>Читает исходные элементы и утверждает отдельные коллизии без изменения групп.</summary>
     internal static class PipeClashExclusion
     {
-        internal sealed class Summary
+        private sealed class ResultContext
         {
-            internal int Examined { get; set; }
-            internal int Approved { get; set; }
-            internal int AlreadyClosed { get; set; }
-            internal int MissingData { get; set; }
-            internal int OutsideRule => Examined - Approved - AlreadyClosed - MissingData;
-            private readonly Dictionary<string, int> _skipReasons = new Dictionary<string, int>();
-
-            internal void Skip(string reason, bool missingData = false)
-            {
-                if (missingData) MissingData++;
-                int count;
-                _skipReasons.TryGetValue(reason, out count);
-                _skipReasons[reason] = count + 1;
-            }
-
-            internal string DescribeSkips()
-            {
-                return string.Join("\n", _skipReasons.OrderByDescending(pair => pair.Value)
-                    .Select(pair => pair.Key + ": " + pair.Value));
-            }
+            internal ClashResult Result;
+            internal string TestName;
+            internal string GroupPath;
         }
 
-        private sealed class PipeReadResult
+        private sealed class ElementReadResult
         {
             internal ModelItem Item;
             internal PipeExclusionCandidate Candidate;
@@ -41,76 +24,85 @@ namespace SmartGroupClashes
             internal string SkipReason;
         }
 
-        internal static Summary Apply(Document document, IEnumerable<ClashTest> tests, bool includeSinglePipe,
-            double distanceMm)
+        internal static ClashExclusionSummary Apply(Document document, IEnumerable<ClashTest> tests, bool includeSinglePipe,
+            double distanceMm, MepSizeLimits sizeLimits)
         {
             if (!PipeExclusionRule.IsValidDistanceMm(distanceMm))
                 throw new ArgumentOutOfRangeException(nameof(distanceMm), "Укажите положительное расстояние в миллиметрах.");
+            if (sizeLimits == null || !sizeLimits.IsValid)
+                throw new ArgumentOutOfRangeException(nameof(sizeLimits), "Укажите положительные допустимые размеры сечения для всех четырёх категорий.");
             double scaleToMm = UnitConversion.ScaleFactor(document.Units, Units.Millimeters);
             if (!PipeExclusionRule.IsPositiveFinite(scaleToMm))
                 throw new InvalidOperationException("Не удалось определить единицы документа.");
 
-            var summary = new Summary();
-            var cache = new Dictionary<ModelItem, PipeReadResult>();
+            var summary = new ClashExclusionSummary();
+            var cache = new Dictionary<ModelItem, ElementReadResult>();
             var modelNames = new Dictionary<ModelItem, string>();
             PipeNeighborhoodIndex<ModelItem> neighborhood = null;
             var matches = new List<ClashResult>();
             var seen = new HashSet<Guid>();
-            foreach (ClashResult result in tests.SelectMany(test => Walk(test)))
+            foreach (ResultContext context in tests.SelectMany(test => Walk(test, test.DisplayName, string.Empty)))
             {
+                ClashResult result = context.Result;
                 if (result.Guid != Guid.Empty && !seen.Add(result.Guid)) continue;
                 summary.Examined++;
+                void Skip(string reason, bool missingData = false, bool alreadyClosed = false)
+                {
+                    summary.Skip(new SkippedClash(context.TestName, context.GroupPath, result.DisplayName,
+                        DescribeStatus(result.Status), result.Guid == Guid.Empty ? string.Empty : result.Guid.ToString("D"), reason),
+                        missingData, alreadyClosed);
+                }
                 if (result.Status == ClashResultStatus.Approved || result.Status == ClashResultStatus.Resolved)
                 {
-                    summary.AlreadyClosed++;
+                    Skip(result.Status == ClashResultStatus.Approved ? "Уже утверждена" : "Уже устранена", alreadyClosed: true);
                     continue;
                 }
 
                 if (result.Item1 == null || result.Item2 == null)
                 {
-                    summary.Skip("Нет элемента коллизии", true);
+                    Skip("Нет элемента коллизии", true);
                     continue;
                 }
-                PipeReadResult a = ReadPipe(result.Item1, scaleToMm, cache);
-                PipeReadResult b = ReadPipe(result.Item2, scaleToMm, cache);
+                ElementReadResult a = ReadElement(result.Item1, scaleToMm, cache);
+                ElementReadResult b = ReadElement(result.Item2, scaleToMm, cache);
                 if (result.Item1.Equals(result.Item2) || (a.Item != null && a.Item.Equals(b.Item)))
                 {
-                    summary.Skip("Обе стороны ссылаются на одну трубу");
+                    Skip("Обе стороны ссылаются на один элемент");
                     continue;
                 }
-                bool hasSmallPipe = PipeExclusionRule.IsSmallPipe(a.Candidate)
-                    || PipeExclusionRule.IsSmallPipe(b.Candidate);
+                bool hasSmallElement = PipeExclusionRule.IsSmallElement(a.Candidate, sizeLimits)
+                    || PipeExclusionRule.IsSmallElement(b.Candidate, sizeLimits);
                 bool aIsIsolated = false;
                 bool bIsIsolated = false;
                 string modelNameA = null;
                 string modelNameB = null;
-                if (includeSinglePipe && hasSmallPipe)
+                if (includeSinglePipe && hasSmallElement)
                 {
                     modelNameA = ReadSourceModelName(result.Item1, modelNames);
                     modelNameB = ReadSourceModelName(result.Item2, modelNames);
-                    bool aHasVisPartner = PipeExclusionRule.IsSmallPipe(a.Candidate)
+                    bool aHasVisPartner = PipeExclusionRule.IsSmallElement(a.Candidate, sizeLimits)
                         && PipeExclusionRule.IsVisModelName(modelNameB);
-                    bool bHasVisPartner = PipeExclusionRule.IsSmallPipe(b.Candidate)
+                    bool bHasVisPartner = PipeExclusionRule.IsSmallElement(b.Candidate, sizeLimits)
                         && PipeExclusionRule.IsVisModelName(modelNameA);
                     if (!aHasVisPartner && !bHasVisPartner)
                     {
-                        bool missingModel = (PipeExclusionRule.IsSmallPipe(a.Candidate) && string.IsNullOrWhiteSpace(modelNameB))
-                            || (PipeExclusionRule.IsSmallPipe(b.Candidate) && string.IsNullOrWhiteSpace(modelNameA));
-                        summary.Skip(missingModel ? "Не определено имя модели второго участника"
+                        bool missingModel = (PipeExclusionRule.IsSmallElement(a.Candidate, sizeLimits) && string.IsNullOrWhiteSpace(modelNameB))
+                            || (PipeExclusionRule.IsSmallElement(b.Candidate, sizeLimits) && string.IsNullOrWhiteSpace(modelNameA));
+                        Skip(missingModel ? "Не определено имя модели второго участника"
                             : "В имени модели второго участника не найден код ВИС", missingModel);
                         continue;
                     }
-                    // Индекс строится один раз по всей модели, без фильтра по диаметру и разделу ВИС.
+                    // Все четыре типа, без фильтра по размеру, разделу, видимости и выбранным тестам.
                     if (neighborhood == null) neighborhood = BuildNeighborhood(document, scaleToMm, distanceMm);
                     if (!neighborhood.IsComplete)
                     {
-                        summary.Skip("Не удалось определить положение всех труб модели", true);
+                        Skip("Не удалось определить положение всех труб, воздуховодов, лотков и коробов модели", true);
                         continue;
                     }
                     if ((aHasVisPartner && !neighborhood.Contains(a.Item))
                         || (bHasVisPartner && !neighborhood.Contains(b.Item)))
                     {
-                        summary.Skip("Труба не найдена в общем поиске труб модели", true);
+                        Skip("Элемент не найден в общем поиске труб, воздуховодов, лотков и коробов модели", true);
                         continue;
                     }
                     aIsIsolated = aHasVisPartner
@@ -121,33 +113,32 @@ namespace SmartGroupClashes
 
                 // Категория второго элемента произвольна, но его исходная модель обязана быть моделью ВИС.
                 if (PipeExclusionRule.Matches(a.Candidate, b.Candidate, includeSinglePipe, aIsIsolated, bIsIsolated,
-                    modelNameA, modelNameB, distanceMm))
+                    modelNameA, modelNameB, distanceMm, sizeLimits))
                 {
                     matches.Add(result);
                     continue;
                 }
-                if (includeSinglePipe && hasSmallPipe)
+                if (includeSinglePipe && hasSmallElement)
                 {
-                    summary.Skip($"Рядом с трубой есть другая труба (радиус {distanceMm:G} мм)");
+                    Skip($"Рядом есть другая труба, воздуховод, лоток или короб (радиус {distanceMm:G} мм)");
                     continue;
                 }
                 if (a.MissingData || b.MissingData)
                 {
-                    summary.Skip(a.MissingData ? a.SkipReason : b.SkipReason, true);
+                    Skip(a.MissingData ? a.SkipReason : b.SkipReason, true);
                     continue;
                 }
                 if (a.Candidate == null || b.Candidate == null)
-                    summary.Skip(a.Candidate == null ? a.SkipReason : b.SkipReason);
-                else if (a.Candidate.DiameterMm >= PipeExclusionRule.DiameterLimitMm
-                    || b.Candidate.DiameterMm >= PipeExclusionRule.DiameterLimitMm)
-                    summary.Skip(includeSinglePipe ? "Нет трубы ВИС диаметром меньше 50 мм"
-                        : "Диаметр хотя бы одной трубы не меньше 50 мм");
-                else summary.Skip($"Расстояние между центрами не меньше {distanceMm:G} мм");
+                    Skip(a.Candidate == null ? a.SkipReason : b.SkipReason);
+                else if (!PipeExclusionRule.IsSmallElement(a.Candidate, sizeLimits)
+                    || !PipeExclusionRule.IsSmallElement(b.Candidate, sizeLimits))
+                    Skip("Размер сечения не меньше допуска своей категории: проверяется диаметр либо обе стороны прямоугольника");
+                else Skip($"Расстояние между центрами не меньше {distanceMm:G} мм");
             }
 
             if (matches.Count == 0) return summary;
             DocumentClashTests data = document.GetClash().TestsData;
-            using (Transaction transaction = document.BeginTransaction("SmartGroupClashes — исключение труб ВИС"))
+            using (Transaction transaction = document.BeginTransaction("SmartGroupClashes — исключение элементов ВИС"))
             {
                 foreach (ClashResult result in matches)
                 {
@@ -166,32 +157,48 @@ namespace SmartGroupClashes
             return summary;
         }
 
-        private static IEnumerable<ClashResult> Walk(GroupItem group)
+        private static IEnumerable<ResultContext> Walk(GroupItem group, string testName, string groupPath)
         {
             foreach (SavedItem child in group.Children)
             {
                 var result = child as ClashResult;
-                if (result != null) yield return result;
+                if (result != null) yield return new ResultContext { Result = result, TestName = testName, GroupPath = groupPath };
                 else
                 {
                     var subgroup = child as GroupItem;
                     if (subgroup != null)
-                        foreach (ClashResult nested in Walk(subgroup)) yield return nested;
+                    {
+                        string nestedPath = string.IsNullOrEmpty(groupPath) ? subgroup.DisplayName : groupPath + " / " + subgroup.DisplayName;
+                        foreach (ResultContext nested in Walk(subgroup, testName, nestedPath)) yield return nested;
+                    }
                 }
             }
         }
 
-        private static PipeReadResult ReadPipe(ModelItem source, double scaleToMm,
-            Dictionary<ModelItem, PipeReadResult> cache)
+        private static string DescribeStatus(ClashResultStatus status)
+        {
+            switch (status)
+            {
+                case ClashResultStatus.New: return "Новая";
+                case ClashResultStatus.Active: return "Активная";
+                case ClashResultStatus.Reviewed: return "Проверенная";
+                case ClashResultStatus.Approved: return "Утверждена";
+                case ClashResultStatus.Resolved: return "Устранена";
+                default: return status.ToString();
+            }
+        }
+
+        private static ElementReadResult ReadElement(ModelItem source, double scaleToMm,
+            Dictionary<ModelItem, ElementReadResult> cache)
         {
             if (source == null) return Missing("Нет элемента коллизии");
-            PipeReadResult cached;
+            ElementReadResult cached;
             if (cache.TryGetValue(source, out cached)) return cached;
 
-            PipeReadResult value;
+            ElementReadResult value;
             try
             {
-                value = ReadPipeCore(source, scaleToMm);
+                value = ReadElementCore(source, scaleToMm);
             }
             catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException
                 || ex is NotSupportedException || ex is System.Runtime.InteropServices.COMException)
@@ -202,28 +209,28 @@ namespace SmartGroupClashes
             return value;
         }
 
-        private static PipeReadResult ReadPipeCore(ModelItem source, double scaleToMm)
+        private static ElementReadResult ReadElementCore(ModelItem source, double scaleToMm)
         {
-            // Коллизия может ссылаться на геометрию внутри составной трубы.
+            // Коллизия может ссылаться на вложенную геометрию элемента.
             // Останавливаемся на первом элементе с категорией, не подменяя его родительской моделью.
             for (ModelItem item = source; item != null; item = item.Parent)
             {
                 DataProperty category = FindObjectProperty(item, "Категория", "Category");
                 if (category == null) continue;
-                if (!PipeExclusionRule.IsPipeCategory(ReadText(category.Value)))
-                    return new PipeReadResult { SkipReason = "Участник коллизии не является трубой" };
+                MepElementKind kind = PipeExclusionRule.GetElementKind(ReadText(category.Value));
+                if (kind == MepElementKind.Unknown)
+                    return new ElementReadResult { SkipReason = "Участник коллизии не является трубой, воздуховодом, лотком или коробом" };
                 if (!HasVisCode(item))
-                    return new PipeReadResult { SkipReason = "В свойствах «Элемент» не найден код ВИС" };
-
-                DataProperty diameter = FindObjectProperty(item, "Диаметр", "Diameter");
-                double diameterMm;
-                if (diameter == null || !TryReadDiameter(diameter.Value, scaleToMm, out diameterMm))
-                    return Missing("Диаметр не найден или его единицы не определены");
+                    return new ElementReadResult { SkipReason = "В свойствах «Элемент» не найден код ВИС" };
 
                 PipeExclusionCandidate candidate = ReadCenter(item, scaleToMm);
-                if (candidate == null) return Missing("Нет геометрии или корректных координат трубы");
-                candidate.DiameterMm = diameterMm;
-                return new PipeReadResult { Item = item, Candidate = candidate };
+                if (candidate == null) return Missing("Нет геометрии или корректных координат элемента");
+                if (!PipeExclusionRule.TrySetSection(candidate, kind,
+                    ReadDimension(item, scaleToMm, "Диаметр", "Diameter"),
+                    ReadDimension(item, scaleToMm, "Ширина", "Width"),
+                    ReadDimension(item, scaleToMm, "Высота", "Height")))
+                    return Missing("Не найден диаметр либо ширина и высота сечения, или их единицы не определены");
+                return new ElementReadResult { Item = item, Candidate = candidate };
             }
             return Missing("Не найдено свойство «Объект → Категория»");
         }
@@ -247,8 +254,8 @@ namespace SmartGroupClashes
                 try
                 {
                     DataProperty category = FindObjectProperty(item, "Категория", "Category");
-                    if (category == null || !PipeExclusionRule.IsPipeCategory(ReadText(category.Value))) continue;
-                    // Диаметр и код ВИС соседней трубы не нужны.
+                    if (category == null || PipeExclusionRule.GetElementKind(ReadText(category.Value)) == MepElementKind.Unknown) continue;
+                    // Размер сечения и код ВИС соседа не нужны.
                     index.Add(item, ReadCenter(item, scaleToMm));
                 }
                 catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException
@@ -272,9 +279,9 @@ namespace SmartGroupClashes
             return PipeExclusionRule.HasValidCenter(candidate) ? candidate : null;
         }
 
-        private static PipeReadResult Missing(string reason)
+        private static ElementReadResult Missing(string reason)
         {
-            return new PipeReadResult { MissingData = true, SkipReason = reason };
+            return new ElementReadResult { MissingData = true, SkipReason = reason };
         }
 
         private static DataProperty FindObjectProperty(ModelItem item, params string[] names)
@@ -317,10 +324,10 @@ namespace SmartGroupClashes
             return cache[source];
         }
 
-        private static bool HasVisCode(ModelItem pipe)
+        private static bool HasVisCode(ModelItem element)
         {
-            // Код раздела может храниться в имени исходного файла на родителе трубы.
-            for (ModelItem item = pipe; item != null; item = item.Parent)
+            // Код раздела может храниться в имени исходного файла на родителе элемента.
+            for (ModelItem item = element; item != null; item = item.Parent)
             {
                 foreach (PropertyCategory category in item.PropertyCategories)
                 {
@@ -332,15 +339,24 @@ namespace SmartGroupClashes
             return false;
         }
 
-        private static bool TryReadDiameter(VariantData value, double scaleToMm, out double diameterMm)
+        private static double? ReadDimension(ModelItem item, double scaleToMm, params string[] names)
+        {
+            DataProperty property = FindObjectProperty(item, names);
+            if (property == null) return null;
+            double dimensionMm;
+            // NaN отличает присутствующее некорректное свойство от отсутствующего.
+            return TryReadLength(property.Value, scaleToMm, out dimensionMm) ? dimensionMm : double.NaN;
+        }
+
+        private static bool TryReadLength(VariantData value, double scaleToMm, out double lengthMm)
         {
             // DoubleLength хранится в единицах документа; текст обязан содержать единицу.
             if (value.IsDoubleLength)
             {
-                diameterMm = value.ToDoubleLength() * scaleToMm;
-                return PipeExclusionRule.IsPositiveFinite(diameterMm);
+                lengthMm = value.ToDoubleLength() * scaleToMm;
+                return PipeExclusionRule.IsPositiveFinite(lengthMm);
             }
-            return PipeExclusionRule.TryParseDiameterMm(ReadText(value), out diameterMm);
+            return PipeExclusionRule.TryParseLengthMm(ReadText(value), out lengthMm);
         }
 
         private static string ReadText(VariantData value)

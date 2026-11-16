@@ -28,6 +28,11 @@ namespace SmartGroupClashes.ViewModels
         private bool _skipFixedGroups = true;
         private bool _includeSinglePipeExclusion = true;
         private string _exclusionDistanceMmText = PipeExclusionRule.DefaultDistanceMm.ToString(CultureInfo.InvariantCulture);
+        private string _pipeSizeLimitMmText = PipeExclusionRule.DefaultSizeLimitMm.ToString(CultureInfo.InvariantCulture);
+        private string _ductSizeLimitMmText = PipeExclusionRule.DefaultSizeLimitMm.ToString(CultureInfo.InvariantCulture);
+        private string _cableTraySizeLimitMmText = PipeExclusionRule.DefaultSizeLimitMm.ToString(CultureInfo.InvariantCulture);
+        private string _boxSizeLimitMmText = PipeExclusionRule.DefaultSizeLimitMm.ToString(CultureInfo.InvariantCulture);
+        private string _exclusionConfigurationStatus = string.Empty;
         private bool _analyzeNewStatus = true;
         private bool _analyzeActiveStatus = true;
         private bool _analyzeReviewedStatus = true;
@@ -75,8 +80,10 @@ namespace SmartGroupClashes.ViewModels
             GroupCommand = new RelayCommand(ExecuteGroup, () => CanGroup);
             UngroupCommand = new RelayCommand(ExecuteUngroup, () => CanUngroup);
             ExcludePipeClashesCommand = new RelayCommand(ExecuteExcludePipeClashes,
-                () => CanUngroup && IsExclusionDistanceValid);
+                () => CanUngroup && IsExclusionDistanceValid && IsExclusionSizeLimitValid);
             SaveSettingsCommand = new RelayCommand(ExecuteSaveSettings);
+            SaveExclusionConfigurationCommand = new RelayCommand(ExecuteSaveExclusionConfiguration);
+            LoadExclusionConfigurationCommand = new RelayCommand(ExecuteLoadExclusionConfiguration);
             SelectAllTestsCommand = new RelayCommand(ExecuteSelectAll);
             ClearSelectionCommand = new RelayCommand(ExecuteClearSelection);
             ExpandTreeCommand = new RelayCommand(() => SetTreeExpanded(true));
@@ -201,7 +208,7 @@ namespace SmartGroupClashes.ViewModels
             }
         }
 
-        /// <summary>Утверждать коллизию изолированной малой трубы ВИС с элементом модели ВИС.</summary>
+        /// <summary>Утверждать коллизию изолированного малого элемента ВИС с элементом модели ВИС.</summary>
         public bool IncludeSinglePipeExclusion
         {
             get { return _includeSinglePipeExclusion; }
@@ -211,7 +218,7 @@ namespace SmartGroupClashes.ViewModels
             }
         }
 
-        /// <summary>Общий порог расстояния для пары труб и радиуса поиска соседей, в миллиметрах.</summary>
+        /// <summary>Общий порог расстояния для пары элементов и радиуса поиска соседей, в миллиметрах.</summary>
         public string ExclusionDistanceMmText
         {
             get { return _exclusionDistanceMmText; }
@@ -234,6 +241,73 @@ namespace SmartGroupClashes.ViewModels
 
         public string ExclusionDistanceError => IsExclusionDistanceValid ? string.Empty
             : "Введите положительное расстояние в мм, например 200 или 150,5.";
+
+        public string ExclusionConfigurationStatus
+        {
+            get { return _exclusionConfigurationStatus; }
+            private set { SetProperty(ref _exclusionConfigurationStatus, value); }
+        }
+
+        public string PipeSizeLimitMmText
+        {
+            get { return _pipeSizeLimitMmText; }
+            set { SetSizeLimit(ref _pipeSizeLimitMmText, value, nameof(PipeSizeLimitMmText)); }
+        }
+
+        public string DuctSizeLimitMmText
+        {
+            get { return _ductSizeLimitMmText; }
+            set { SetSizeLimit(ref _ductSizeLimitMmText, value, nameof(DuctSizeLimitMmText)); }
+        }
+
+        public string CableTraySizeLimitMmText
+        {
+            get { return _cableTraySizeLimitMmText; }
+            set { SetSizeLimit(ref _cableTraySizeLimitMmText, value, nameof(CableTraySizeLimitMmText)); }
+        }
+
+        public string BoxSizeLimitMmText
+        {
+            get { return _boxSizeLimitMmText; }
+            set { SetSizeLimit(ref _boxSizeLimitMmText, value, nameof(BoxSizeLimitMmText)); }
+        }
+
+        private void SetSizeLimit(ref string field, string value, string propertyName)
+        {
+            if (!SetProperty(ref field, value, propertyName)) return;
+            OnPropertyChanged(nameof(IsExclusionSizeLimitValid));
+            OnPropertyChanged(nameof(ExclusionSizeLimitError));
+            ExcludePipeClashesCommand?.RaiseCanExecuteChanged();
+            OnSettingChanged();
+        }
+
+        private bool TryReadSizeLimits(out MepSizeLimits limits)
+        {
+            return MepSizeLimits.TryParse(_pipeSizeLimitMmText, _ductSizeLimitMmText,
+                _cableTraySizeLimitMmText, _boxSizeLimitMmText, out limits);
+        }
+
+        public bool IsExclusionSizeLimitValid
+        {
+            get { MepSizeLimits limits; return TryReadSizeLimits(out limits); }
+        }
+
+        public string ExclusionSizeLimitError
+        {
+            get
+            {
+                var errors = new List<string>();
+                string[] names = { "Трубы", "Воздуховоды", "Лотки", "Короба" };
+                string[] values = { _pipeSizeLimitMmText, _ductSizeLimitMmText, _cableTraySizeLimitMmText, _boxSizeLimitMmText };
+                for (int i = 0; i < names.Length; i++)
+                {
+                    double ignored;
+                    if (!PipeExclusionRule.TryParseSizeLimitMm(values[i], out ignored))
+                        errors.Add(names[i] + ": введите положительный размер в мм, например 50 или 100,5.");
+                }
+                return string.Join("\n", errors);
+            }
+        }
 
         /// <summary>Группировать пересечения со статусом «Новые».</summary>
         public bool AnalyzeNewStatus
@@ -438,11 +512,13 @@ namespace SmartGroupClashes.ViewModels
         /// <summary>Команда снятия группировки.</summary>
         public RelayCommand UngroupCommand { get; }
 
-        /// <summary>Утверждает коллизии труб ВИС по диаметру и расстоянию между центрами габаритов.</summary>
+        /// <summary>Утверждает коллизии элементов ВИС по сечению и расстоянию между центрами габаритов.</summary>
         public RelayCommand ExcludePipeClashesCommand { get; }
 
         /// <summary>Команда сохранения настроек.</summary>
         public RelayCommand SaveSettingsCommand { get; }
+        public RelayCommand SaveExclusionConfigurationCommand { get; }
+        public RelayCommand LoadExclusionConfigurationCommand { get; }
 
         /// <summary>Команда «Выбрать всё».</summary>
         public RelayCommand SelectAllTestsCommand { get; }
@@ -936,6 +1012,13 @@ namespace SmartGroupClashes.ViewModels
 
         private void ExecuteExcludePipeClashes()
         {
+            MepSizeLimits sizeLimits;
+            if (!TryReadSizeLimits(out sizeLimits))
+            {
+                MessageBox.Show(ExclusionSizeLimitError, "SmartGroupClashes",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             double distanceMm;
             if (!PipeExclusionRule.TryParseDistanceMm(_exclusionDistanceMmText, out distanceMm))
             {
@@ -951,10 +1034,11 @@ namespace SmartGroupClashes.ViewModels
             UnRegisterChanges();
             try
             {
-                PipeClashExclusion.Summary summary = PipeClashExclusion.Apply(
-                    NavisworksApplication.MainDocument, selectedTests, IncludeSinglePipeExclusion, distanceMm);
-                MessageBox.Show(
-                    $"Допустимое расстояние: {distanceMm:G} мм\n"
+                ClashExclusionSummary summary = PipeClashExclusion.Apply(
+                    NavisworksApplication.MainDocument, selectedTests, IncludeSinglePipeExclusion, distanceMm, sizeLimits);
+                string reportText =
+                    $"Допуски сечения, мм (строго меньше): трубы {sizeLimits.PipeMm:G}; воздуховоды {sizeLimits.DuctMm:G}; лотки {sizeLimits.CableTrayMm:G}; короба {sizeLimits.BoxMm:G}\n"
+                    + $"Допустимое расстояние: {distanceMm:G} мм\n"
                     + $"Проверено коллизий: {summary.Examined}\n"
                     + $"Переведено в «Утверждено»: {summary.Approved}\n"
                     + $"Уже утверждены или устранены: {summary.AlreadyClosed}\n"
@@ -962,9 +1046,12 @@ namespace SmartGroupClashes.ViewModels
                     + $"Не соответствуют правилу: {summary.OutsideRule}\n\n"
                     + summary.DescribeSkips() + "\n\n"
                     + (IncludeSinglePipeExclusion
-                        ? $"Труба ВИС меньше 50 мм и второй элемент из модели ВИС: в радиусе {distanceMm:G} мм нет других труб любого диаметра. Проверены центры габаритов труб всей модели."
-                        : "Расстояние рассчитано между центрами габаритов труб, а не между осями."),
-                    "Исключение труб ВИС", MessageBoxButton.OK, MessageBoxImage.Information);
+                        ? $"Одиночный элемент ВИС с сечением меньше допуска своей категории и второй участник из модели ВИС: в радиусе {distanceMm:G} мм нет других труб, воздуховодов, лотков или коробов любого размера. Проверены центры габаритов элементов всей модели."
+                        : "Каждый участник проверен по допуску своей категории: диаметр либо обе стороны прямоугольника. Расстояние рассчитано между центрами габаритов, а не между осями.");
+                var report = new ClashExclusionReportWindow(reportText, summary.SkippedClashes);
+                var ownerHandle = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+                if (ownerHandle != IntPtr.Zero) new System.Windows.Interop.WindowInteropHelper(report).Owner = ownerHandle;
+                report.ShowDialog();
             }
             catch (Exception ex)
             {
@@ -979,9 +1066,77 @@ namespace SmartGroupClashes.ViewModels
             }
         }
 
+        private void ExecuteSaveExclusionConfiguration()
+        {
+            MepSizeLimits sizes;
+            double distance;
+            if (!TryReadSizeLimits(out sizes) || !PipeExclusionRule.TryParseDistanceMm(_exclusionDistanceMmText, out distance))
+            {
+                MessageBox.Show(string.Join("\n", new[] { ExclusionSizeLimitError, ExclusionDistanceError }.Where(s => !string.IsNullOrEmpty(s))),
+                    "Конфигурация исключений", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "Сохранить конфигурацию исключений", FileName = "Исключения.sgcexclusions.xml",
+                Filter = "Конфигурация исключений (*.sgcexclusions.xml)|*.sgcexclusions.xml",
+                DefaultExt = ".sgcexclusions.xml", AddExtension = true, OverwritePrompt = true,
+            };
+            if (dialog.ShowDialog() != true) return;
+            try
+            {
+                new ExclusionConfiguration(sizes, distance, IncludeSinglePipeExclusion).Save(dialog.FileName);
+                ExclusionConfigurationStatus = "Сохранено: " + IOPath.GetFileName(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось сохранить конфигурацию:\n" + ex.Message, "Конфигурация исключений",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private void ExecuteLoadExclusionConfiguration()
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Загрузить конфигурацию исключений", CheckFileExists = true, Multiselect = false,
+                Filter = "Конфигурация исключений (*.sgcexclusions.xml)|*.sgcexclusions.xml|XML-файлы (*.xml)|*.xml",
+            };
+            if (dialog.ShowDialog() != true) return;
+            try
+            {
+                // Полная проверка файла завершается до изменения любого поля панели.
+                ExclusionConfiguration configuration = ExclusionConfiguration.Load(dialog.FileName);
+                bool wasApplying = _isApplyingSettings;
+                _isApplyingSettings = true;
+                try
+                {
+                    PipeSizeLimitMmText = configuration.SizeLimits.PipeMm.ToString("R", CultureInfo.InvariantCulture);
+                    DuctSizeLimitMmText = configuration.SizeLimits.DuctMm.ToString("R", CultureInfo.InvariantCulture);
+                    CableTraySizeLimitMmText = configuration.SizeLimits.CableTrayMm.ToString("R", CultureInfo.InvariantCulture);
+                    BoxSizeLimitMmText = configuration.SizeLimits.BoxMm.ToString("R", CultureInfo.InvariantCulture);
+                    ExclusionDistanceMmText = configuration.DistanceMm.ToString("R", CultureInfo.InvariantCulture);
+                    IncludeSinglePipeExclusion = configuration.IncludeSingleElement;
+                }
+                finally { _isApplyingSettings = wasApplying; }
+                ExclusionConfigurationStatus = "Загружено: " + IOPath.GetFileName(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось загрузить конфигурацию:\n" + ex.Message, "Конфигурация исключений",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
         /// <summary>Сохраняет настройки принудительно.</summary>
         private void ExecuteSaveSettings()
         {
+            if (!IsExclusionSizeLimitValid)
+            {
+                MessageBox.Show(ExclusionSizeLimitError, "SmartGroupClashes",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             if (!IsExclusionDistanceValid)
             {
                 MessageBox.Show(ExclusionDistanceError, "SmartGroupClashes",
@@ -1045,6 +1200,14 @@ namespace SmartGroupClashes.ViewModels
 
         #region Настройки (загрузка/сохранение)
 
+        private void LoadSizeLimits(IDictionary<string, string> settings)
+        {
+            PipeSizeLimitMmText = MepSizeLimits.ReadSetting(settings, MepSizeLimits.PipeKey);
+            DuctSizeLimitMmText = MepSizeLimits.ReadSetting(settings, MepSizeLimits.DuctKey);
+            CableTraySizeLimitMmText = MepSizeLimits.ReadSetting(settings, MepSizeLimits.CableTrayKey);
+            BoxSizeLimitMmText = MepSizeLimits.ReadSetting(settings, MepSizeLimits.BoxKey);
+        }
+
         /// <summary>Загружает настройки из cfg-файла для текущего документа.</summary>
         private void TryLoadSettingsForCurrentDocument()
         {
@@ -1063,7 +1226,11 @@ namespace SmartGroupClashes.ViewModels
             if (!File.Exists(cfgPath))
             {
                 _isApplyingSettings = true;
-                try { ExclusionDistanceMmText = PipeExclusionRule.DefaultDistanceMm.ToString(CultureInfo.InvariantCulture); }
+                try
+                {
+                    ExclusionDistanceMmText = PipeExclusionRule.DefaultDistanceMm.ToString(CultureInfo.InvariantCulture);
+                    LoadSizeLimits(new Dictionary<string, string>());
+                }
                 finally { _isApplyingSettings = false; }
                 _loadedSettingsDocumentKey = documentKey;
                 return;
@@ -1079,6 +1246,7 @@ namespace SmartGroupClashes.ViewModels
                 ExclusionDistanceMmText = map.ContainsKey("ExclusionDistanceMm")
                     ? ParseText(map, "ExclusionDistanceMm")
                     : PipeExclusionRule.DefaultDistanceMm.ToString(CultureInfo.InvariantCulture);
+                LoadSizeLimits(map);
                 AnalyzeNewStatus = ParseBool(map, "AnalyzeStatusNew", true);
                 AnalyzeActiveStatus = ParseBool(map, "AnalyzeStatusActive", true);
                 AnalyzeReviewedStatus = ParseBool(map, "AnalyzeStatusReviewed", true);
@@ -1124,6 +1292,8 @@ namespace SmartGroupClashes.ViewModels
 
             double distanceMm;
             if (!PipeExclusionRule.TryParseDistanceMm(_exclusionDistanceMmText, out distanceMm)) return;
+            MepSizeLimits sizeLimits;
+            if (!TryReadSizeLimits(out sizeLimits)) return;
 
             string documentKey = GetCurrentDocumentSettingsKey();
             if (string.IsNullOrWhiteSpace(documentKey))
@@ -1151,6 +1321,10 @@ namespace SmartGroupClashes.ViewModels
                     "SkipFixedGroups=" + (_skipFixedGroups ? "true" : "false"),
                     "IncludeSinglePipeExclusion=" + (_includeSinglePipeExclusion ? "true" : "false"),
                     "ExclusionDistanceMm=" + distanceMm.ToString("R", CultureInfo.InvariantCulture),
+                    MepSizeLimits.PipeKey + "=" + sizeLimits.PipeMm.ToString("R", CultureInfo.InvariantCulture),
+                    MepSizeLimits.DuctKey + "=" + sizeLimits.DuctMm.ToString("R", CultureInfo.InvariantCulture),
+                    MepSizeLimits.CableTrayKey + "=" + sizeLimits.CableTrayMm.ToString("R", CultureInfo.InvariantCulture),
+                    MepSizeLimits.BoxKey + "=" + sizeLimits.BoxMm.ToString("R", CultureInfo.InvariantCulture),
                     "AnalyzeStatusNew=" + (_analyzeNewStatus ? "true" : "false"),
                     "AnalyzeStatusActive=" + (_analyzeActiveStatus ? "true" : "false"),
                     "AnalyzeStatusReviewed=" + (_analyzeReviewedStatus ? "true" : "false"),

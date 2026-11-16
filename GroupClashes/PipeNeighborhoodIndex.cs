@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SmartGroupClashes
 {
-    /// <summary>Поиск других труб по центрам габаритов в заданном радиусе, включая границу.</summary>
+    /// <summary>Поиск труб, воздуховодов, лотков и коробов по центрам габаритов, включая границу радиуса.</summary>
     internal sealed class PipeNeighborhoodIndex<T> where T : class
     {
         private sealed class Entry

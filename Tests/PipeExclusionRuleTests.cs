@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace SmartGroupClashes
@@ -15,7 +16,7 @@ namespace SmartGroupClashes
 
         private static PipeExclusionCandidate Pipe(double diameter, double x = 0, double y = 0, double z = 0)
         {
-            return new PipeExclusionCandidate { DiameterMm = diameter, X = x, Y = y, Z = z };
+            return new PipeExclusionCandidate { Kind = MepElementKind.Pipe, Section = CrossSectionKind.Round, DiameterMm = diameter, X = x, Y = y, Z = z };
         }
 
         private static bool SingleMatches(PipeExclusionCandidate a, PipeExclusionCandidate b,
@@ -56,14 +57,14 @@ namespace SmartGroupClashes
         private static void Diameter(string text, double expected)
         {
             double actual;
-            Check(PipeExclusionRule.TryParseDiameterMm(text, out actual) && Math.Abs(actual - expected) < 1e-9,
+            Check(PipeExclusionRule.TryParseLengthMm(text, out actual) && Math.Abs(actual - expected) < 1e-9,
                 "Diameter: " + text);
         }
 
         private static void RejectDiameter(string text)
         {
             double ignored;
-            Check(!PipeExclusionRule.TryParseDiameterMm(text, out ignored), "Reject diameter: " + text);
+            Check(!PipeExclusionRule.TryParseLengthMm(text, out ignored), "Reject diameter: " + text);
         }
 
         private static void Neighbor(double x, double y, double z, bool isolated, string description,
@@ -182,6 +183,216 @@ namespace SmartGroupClashes
             }
         }
 
+        private static void SectionTests()
+        {
+            string[][] categories =
+            {
+                new[] { "Трубы", "Pipes" }, new[] { "Воздуховоды", "Ducts" },
+                new[] { "Лотки", "Кабельные лотки", "Cable Trays" }, new[] { "Короба", "Conduits" },
+            };
+            MepElementKind[] kinds = { MepElementKind.Pipe, MepElementKind.Duct, MepElementKind.CableTray, MepElementKind.Box };
+            for (int i = 0; i < kinds.Length; i++)
+                foreach (string name in categories[i])
+                    Check(PipeExclusionRule.GetElementKind(" " + name.ToLowerInvariant() + " ") == kinds[i], "Category: " + name);
+            foreach (string name in new[] { null, "", "Соединительные детали трубопроводов", "Pipe Insulations",
+                "Duct Fittings", "Соединительные детали воздуховодов", "Соединительные детали кабельных лотков", "Стены" })
+                Check(PipeExclusionRule.GetElementKind(name) == MepElementKind.Unknown, "Unsupported category: " + name);
+
+            foreach (MepElementKind kind in kinds)
+            {
+                var element = new PipeExclusionCandidate { X = 100 };
+                bool supportsRectangle = kind != MepElementKind.Pipe;
+                Check(PipeExclusionRule.TrySetSection(element, kind, null, 20, 49.999) == supportsRectangle,
+                    "Rectangular section: " + kind);
+                if (supportsRectangle)
+                {
+                    Check(PipeExclusionRule.Matches(Pipe(20), element), "Mixed pipe/rectangular pair: " + kind);
+                    Check(PipeExclusionRule.Matches(element, Pipe(20)), "Reversed mixed pair: " + kind);
+                    Check(SingleMatches(element, null, true), "Isolated rectangular element: " + kind);
+                    Check(!SingleMatches(element, null, true, modelNameB: "SP_KR.nwc"), "VIS partner still required: " + kind);
+                    Check(!SingleMatches(element, null), "Isolation still required: " + kind);
+                    element.X = 200;
+                    Check(!PipeExclusionRule.Matches(Pipe(20), element), "Rectangular pair distance boundary: " + kind);
+                }
+                foreach (double bad in new[] { 0d, -1d, double.NaN, double.PositiveInfinity })
+                {
+                    Check(!PipeExclusionRule.TrySetSection(element, kind, null, bad, 20), "Invalid width: " + kind);
+                    Check(!PipeExclusionRule.TrySetSection(element, kind, null, 20, bad), "Invalid height: " + kind);
+                }
+                if (supportsRectangle)
+                {
+                    foreach (double large in new[] { 50d, 51d, 500d })
+                    {
+                        Check(PipeExclusionRule.TrySetSection(element, kind, 20, large, 20)
+                            && !PipeExclusionRule.IsSmallElement(element), "Wide element must not use diameter: " + kind);
+                        Check(PipeExclusionRule.TrySetSection(element, kind, 20, 20, large)
+                            && !PipeExclusionRule.IsSmallElement(element), "Tall element must not use diameter: " + kind);
+                    }
+                    Check(!PipeExclusionRule.TrySetSection(element, kind, 20, 20, null), "Missing height cannot fall back to diameter: " + kind);
+                    Check(!PipeExclusionRule.TrySetSection(element, kind, 20, null, 20), "Missing width cannot fall back to diameter: " + kind);
+                    Check(!PipeExclusionRule.TrySetSection(element, kind, 20, double.NaN, 20), "Unreadable width cannot fall back to diameter: " + kind);
+                    Check(!PipeExclusionRule.IsSmallElement(element), "Failed read invalidates previous section: " + kind);
+                }
+                bool supportsRound = kind != MepElementKind.CableTray;
+                element.X = 100;
+                Check(PipeExclusionRule.TrySetSection(element, kind, 49.999, null, null) == supportsRound,
+                    "Round section: " + kind);
+                if (supportsRound) Check(PipeExclusionRule.Matches(Pipe(20), element), "Round pair: " + kind);
+                Check(!PipeExclusionRule.TrySetSection(element, kind, null, null, null), "Missing all dimensions: " + kind);
+            }
+
+            var smallTray = new PipeExclusionCandidate();
+            var largeDuct = new PipeExclusionCandidate { X = 200 };
+            PipeExclusionRule.TrySetSection(smallTray, MepElementKind.CableTray, null, 20, 30);
+            PipeExclusionRule.TrySetSection(largeDuct, MepElementKind.Duct, 500, null, null);
+            var index = new PipeNeighborhoodIndex<string>();
+            index.Add("tray", smallTray);
+            index.Add("duct", largeDuct);
+            Check(!index.IsIsolated("tray", smallTray), "Large duct blocks small tray at boundary");
+            Check(!SingleMatches(smallTray, largeDuct, index.IsIsolated("tray", smallTray)), "Mixed neighbor prevents approval");
+            Check(!PipeExclusionRule.Matches(smallTray, largeDuct), "Large duct fails pair size rule");
+            Check(!PipeExclusionRule.TrySetSection(smallTray, MepElementKind.Unknown, 20, 20, 20), "Unknown category has no section");
+            Check(!PipeExclusionRule.IsSmallElement(new PipeExclusionCandidate { DiameterMm = 20, WidthMm = 20, HeightMm = 20 }),
+                "Unknown shape cannot qualify by dimensions alone");
+        }
+
+        private static void SizeSettingsTests()
+        {
+            foreach (string culture in new[] { "ru-RU", "en-US" })
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+                foreach (string text in new[] { "100,5", "100.5", " 100.5 " })
+                {
+                    double sizeLimit;
+                    Check(PipeExclusionRule.TryParseSizeLimitMm(text, out sizeLimit) && sizeLimit == 100.5,
+                        "Size setting independent of culture: " + text);
+                    string saved = sizeLimit.ToString("R", CultureInfo.InvariantCulture);
+                    Check(PipeExclusionRule.TryParseSizeLimitMm(saved, out sizeLimit) && sizeLimit == 100.5,
+                        "Size setting round-trip: " + culture);
+                }
+                foreach (string text in new[] { null, "", " ", "0", "-1", "50 мм", "1,2.3", "abc", "NaN", "Infinity", "1e999" })
+                {
+                    double ignored;
+                    Check(!PipeExclusionRule.TryParseSizeLimitMm(text, out ignored), "Invalid size setting: " + text);
+                }
+            }
+            Check(PipeExclusionRule.DefaultSizeLimitMm == 50, "Default preserves previous size limit");
+            Check(PipeExclusionRule.Matches(Pipe(75), Pipe(99.999, 100), sizeLimits: MepSizeLimits.Uniform(100)), "Larger round pair accepted");
+            Check(!PipeExclusionRule.Matches(Pipe(100), Pipe(75), sizeLimits: MepSizeLimits.Uniform(100)), "First diameter at custom limit");
+            Check(!PipeExclusionRule.Matches(Pipe(75), Pipe(100), sizeLimits: MepSizeLimits.Uniform(100)), "Second diameter at custom limit");
+            Check(!PipeExclusionRule.Matches(Pipe(20), Pipe(30), sizeLimits: MepSizeLimits.Uniform(25)), "Reduced diameter limit applied to both sides");
+            Check(!PipeExclusionRule.Matches(Pipe(75), Pipe(75, 200), sizeLimits: MepSizeLimits.Uniform(100)), "Size setting does not relax pair distance");
+            Check(PipeExclusionRule.Matches(Pipe(100), null, true, true, modelNameB: "SP_OV.nwc", sizeLimits: MepSizeLimits.Uniform(100.5)),
+                "Fractional size limit in single mode");
+            Check(!PipeExclusionRule.Matches(Pipe(100.5), null, true, true, modelNameB: "SP_OV.nwc", sizeLimits: MepSizeLimits.Uniform(100.5)),
+                "Single diameter at fractional limit");
+            foreach (double invalid in new[] { 0d, -1d, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            {
+                Check(!PipeExclusionRule.IsSmallElement(Pipe(20), MepSizeLimits.Uniform(invalid)), "Invalid size cannot qualify element");
+                Check(!PipeExclusionRule.Matches(Pipe(20), Pipe(20), sizeLimits: MepSizeLimits.Uniform(invalid)), "Invalid size blocks pair");
+                Check(!PipeExclusionRule.Matches(Pipe(20), null, true, true, modelNameB: "SP_OV.nwc", sizeLimits: MepSizeLimits.Uniform(invalid)),
+                    "Invalid size blocks single mode");
+            }
+            foreach (MepElementKind kind in new[] { MepElementKind.Duct, MepElementKind.CableTray, MepElementKind.Box })
+            {
+                var rectangle = new PipeExclusionCandidate { X = 100 };
+                PipeExclusionRule.TrySetSection(rectangle, kind, null, 75, 99.999);
+                Check(PipeExclusionRule.Matches(rectangle, Pipe(75), sizeLimits: MepSizeLimits.Uniform(100)), "Custom rectangular pair: " + kind);
+                Check(!PipeExclusionRule.Matches(rectangle, Pipe(20)), "Rectangular element above default: " + kind);
+                Check(PipeExclusionRule.Matches(rectangle, null, true, true, modelNameB: "SP_SS.nwc", sizeLimits: MepSizeLimits.Uniform(100)),
+                    "Custom rectangular single: " + kind);
+                Check(!PipeExclusionRule.Matches(rectangle, null, true, false, modelNameB: "SP_SS.nwc", sizeLimits: MepSizeLimits.Uniform(100)),
+                    "Custom size does not bypass neighbors: " + kind);
+                Check(!PipeExclusionRule.Matches(rectangle, null, true, true, modelNameB: "SP_AR.nwc", sizeLimits: MepSizeLimits.Uniform(100)),
+                    "Custom size does not bypass partner restriction: " + kind);
+                rectangle.WidthMm = 100;
+                Check(!PipeExclusionRule.Matches(rectangle, Pipe(20), sizeLimits: MepSizeLimits.Uniform(100)), "Width at custom boundary: " + kind);
+                rectangle.WidthMm = 75;
+                rectangle.HeightMm = 100;
+                Check(!PipeExclusionRule.Matches(rectangle, Pipe(20), sizeLimits: MepSizeLimits.Uniform(100)), "Height at custom boundary: " + kind);
+            }
+        }
+
+        private static void CategoryLimitTests()
+        {
+            var limits = new MepSizeLimits(50, 200, 150, 100);
+            MepElementKind[] kinds = { MepElementKind.Pipe, MepElementKind.Duct, MepElementKind.CableTray, MepElementKind.Box };
+            double[] expectedLimits = { 50, 200, 150, 100 };
+            var elements = new PipeExclusionCandidate[kinds.Length];
+            for (int i = 0; i < kinds.Length; i++)
+            {
+                double threshold = expectedLimits[i];
+                var element = new PipeExclusionCandidate();
+                elements[i] = element;
+                Check(limits.For(kinds[i]) == threshold, "Independent category threshold: " + kinds[i]);
+                Check(PipeExclusionRule.TrySetSection(element, kinds[i], threshold - 0.001, threshold - 0.001, threshold - 0.001),
+                    "Category dimensions readable: " + kinds[i]);
+                Check(element.Kind == kinds[i] && PipeExclusionRule.IsSmallElement(element, limits), "Below own category limit: " + kinds[i]);
+                Check(PipeExclusionRule.Matches(element, null, true, true, modelNameB: "SP_OV.nwc", sizeLimits: limits),
+                    "Single uses own category limit: " + kinds[i]);
+                Check(!PipeExclusionRule.Matches(null, element, true, false, false, modelNameA: "SP_VK.nwc", sizeLimits: limits),
+                    "Category limit does not bypass isolation: " + kinds[i]);
+                Check(PipeExclusionRule.Matches(null, element, true, false, true, modelNameA: "SP_VK.nwc", sizeLimits: limits),
+                    "Reversed single uses own category limit: " + kinds[i]);
+                double original = element.Section == CrossSectionKind.Round ? element.DiameterMm : element.WidthMm;
+                if (element.Section == CrossSectionKind.Round) element.DiameterMm = threshold;
+                else element.WidthMm = threshold;
+                Check(!PipeExclusionRule.IsSmallElement(element, limits), "Exact own category limit rejected: " + kinds[i]);
+                if (element.Section == CrossSectionKind.Round) element.DiameterMm = original;
+                else
+                {
+                    element.WidthMm = original;
+                    element.HeightMm = threshold;
+                    Check(!PipeExclusionRule.IsSmallElement(element, limits), "Height at own category limit rejected: " + kinds[i]);
+                    element.HeightMm = original;
+                }
+            }
+            for (int i = 0; i < elements.Length; i++)
+                for (int j = 0; j < elements.Length; j++)
+                    Check(PipeExclusionRule.Matches(elements[i], elements[j], sizeLimits: limits), "Mixed category pair: " + kinds[i] + "/" + kinds[j]);
+            var reducedPipe = new MepSizeLimits(25, 200, 150, 100);
+            Check(!PipeExclusionRule.Matches(elements[0], elements[1], sizeLimits: reducedPipe), "Large duct allowance cannot qualify oversized pipe");
+            Check(!PipeExclusionRule.Matches(elements[1], elements[0], sizeLimits: reducedPipe), "Oversized pipe rejected on either side");
+            for (int i = 1; i < elements.Length; i++)
+                Check(PipeExclusionRule.IsSmallElement(elements[i], reducedPipe), "Changing pipe allowance leaves other categories unchanged: " + kinds[i]);
+            var unknown = new PipeExclusionCandidate { Section = CrossSectionKind.Round, DiameterMm = 1 };
+            Check(!PipeExclusionRule.IsSmallElement(unknown, limits), "Unknown category cannot use a different allowance");
+
+            string[] keys = { MepSizeLimits.PipeKey, MepSizeLimits.DuctKey, MepSizeLimits.CableTrayKey, MepSizeLimits.BoxKey };
+            var settings = new Dictionary<string, string>();
+            foreach (string key in keys) Check(MepSizeLimits.ReadSetting(settings, key) == "50", "Missing setting defaults: " + key);
+            settings["ExclusionSizeLimitMm"] = "125,5";
+            foreach (string key in keys) Check(MepSizeLimits.ReadSetting(settings, key) == "125,5", "Legacy common allowance migrates: " + key);
+            settings[MepSizeLimits.DuctKey] = "250";
+            Check(MepSizeLimits.ReadSetting(settings, MepSizeLimits.DuctKey) == "250", "Category overrides legacy common value");
+            settings[MepSizeLimits.BoxKey] = "";
+            Check(MepSizeLimits.ReadSetting(settings, MepSizeLimits.BoxKey) == "", "Invalid explicit value is not silently replaced");
+
+            foreach (string culture in new[] { "ru-RU", "en-US" })
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+                MepSizeLimits parsed;
+                Check(MepSizeLimits.TryParse("50,5", "200.5", "150,5", "100.5", out parsed)
+                    && parsed.PipeMm == 50.5 && parsed.DuctMm == 200.5 && parsed.CableTrayMm == 150.5 && parsed.BoxMm == 100.5,
+                    "Independent fractional input: " + culture);
+                settings.Clear();
+                for (int i = 0; i < keys.Length; i++) settings[keys[i]] = parsed.For(kinds[i]).ToString("R", CultureInfo.InvariantCulture);
+                Check(MepSizeLimits.TryParse(MepSizeLimits.ReadSetting(settings, keys[0]), MepSizeLimits.ReadSetting(settings, keys[1]),
+                    MepSizeLimits.ReadSetting(settings, keys[2]), MepSizeLimits.ReadSetting(settings, keys[3]), out parsed)
+                    && parsed.PipeMm == 50.5 && parsed.DuctMm == 200.5 && parsed.CableTrayMm == 150.5 && parsed.BoxMm == 100.5,
+                    "Four settings round-trip: " + culture);
+                for (int i = 0; i < keys.Length; i++)
+                {
+                    foreach (string bad in new[] { "", "0", "-1", "NaN", "Infinity", "abc" })
+                    {
+                        string[] values = { "50", "200", "150", "100" };
+                        values[i] = bad;
+                        Check(!MepSizeLimits.TryParse(values[0], values[1], values[2], values[3], out parsed), "Bad category value blocks parsing: " + keys[i]);
+                    }
+                }
+            }
+        }
+
         private static int Main()
         {
             try
@@ -212,11 +423,9 @@ namespace SmartGroupClashes
                     RejectDiameter("20 mm2");
                 }
 
-                Check(PipeExclusionRule.IsPipeCategory(" Трубы "), "Russian category");
-                Check(PipeExclusionRule.IsPipeCategory("Pipes"), "English category");
-                Check(!PipeExclusionRule.IsPipeCategory("Соединительные детали трубопроводов"), "Not fittings");
-                Check(!PipeExclusionRule.IsPipeCategory("Pipe Insulations"), "Not insulation");
-                Check(!PipeExclusionRule.IsPipeCategory(null), "Missing category");
+                SectionTests();
+                SizeSettingsTests();
+                CategoryLimitTests();
                 foreach (string code in new[] { "VK", "EOM", "SS", "OV", "ВК", "ЕОМ", "СС", "ОМ" })
                     Check(PipeExclusionRule.ContainsVisCode("model_" + code.ToLowerInvariant() + ".nwc"), code);
                 Check(!PipeExclusionRule.ContainsVisCode("model_AR.nwc"), "Other discipline");

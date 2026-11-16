@@ -11,7 +11,7 @@
     <UserControl.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <ResourceDictionary Source="/SmartGroupClashes;component/Styles/SmartPluginTheme.xaml" />
+                <ResourceDictionary Source="/SmartGroupClashes;component/Styles/ExclusionRuleDiagram.xaml" />
             </ResourceDictionary.MergedDictionaries>
             <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
         </ResourceDictionary>
@@ -367,34 +367,106 @@
                 <Border Style="{StaticResource PluginCardStyle}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource PluginSectionTitleStyle}"
-                                   Text="Исключение труб ВИС" />
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                            <Label Content="Допустимое расстояние, мм:" Target="{Binding ElementName=ExclusionDistanceInput}"
+                                   Text="Исключение элементов ВИС" />
+                        <WrapPanel Margin="0,0,0,6">
+                            <Button x:Name="SaveExclusionConfigurationButton" Content="Сохранить конфигурацию…"
+                                    Command="{Binding SaveExclusionConfigurationCommand}" Margin="0,0,8,4" />
+                            <Button x:Name="LoadExclusionConfigurationButton" Content="Загрузить конфигурацию…"
+                                    Command="{Binding LoadExclusionConfigurationCommand}" Margin="0,0,0,4" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding ExclusionConfigurationStatus}" TextWrapping="Wrap" Margin="0,0,0,4" />
+                        <TextBlock Text="Минимальное сечение коммуникации (d), мм"
+                                   TextWrapping="Wrap" Margin="0,0,0,4" />
+                        <Grid Margin="0,0,0,4" HorizontalAlignment="Left">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Label Content="Трубы:" Target="{Binding ElementName=PipeSizeLimitInput}"
                                    VerticalAlignment="Center" Padding="0,0,8,0" />
-                            <TextBox x:Name="ExclusionDistanceInput" Width="96"
+                            <TextBox x:Name="PipeSizeLimitInput" Grid.Column="1" Width="96" Margin="0,0,0,4"
+                                     Text="{Binding PipeSizeLimitMmText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Диаметр трубы должен быть строго меньше этого значения, мм." />
+                            <Label Content="Воздуховоды:" Grid.Row="1" Target="{Binding ElementName=DuctSizeLimitInput}"
+                                   VerticalAlignment="Center" Padding="0,0,8,0" />
+                            <TextBox x:Name="DuctSizeLimitInput" Grid.Row="1" Grid.Column="1" Width="96" Margin="0,0,0,4"
+                                     Text="{Binding DuctSizeLimitMmText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Диаметр либо обе стороны сечения воздуховода должны быть строго меньше этого значения, мм." />
+                            <Label Content="Лотки:" Grid.Row="2" Target="{Binding ElementName=CableTraySizeLimitInput}"
+                                   VerticalAlignment="Center" Padding="0,0,8,0" />
+                            <TextBox x:Name="CableTraySizeLimitInput" Grid.Row="2" Grid.Column="1" Width="96" Margin="0,0,0,4"
+                                     Text="{Binding CableTraySizeLimitMmText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="И ширина, и высота лотка должны быть строго меньше этого значения, мм." />
+                            <Label Content="Короба:" Grid.Row="3" Target="{Binding ElementName=BoxSizeLimitInput}"
+                                   VerticalAlignment="Center" Padding="0,0,8,0" />
+                            <TextBox x:Name="BoxSizeLimitInput" Grid.Row="3" Grid.Column="1" Width="96"
+                                     Text="{Binding BoxSizeLimitMmText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Диаметр либо обе стороны сечения короба должны быть строго меньше этого значения, мм." />
+                        </Grid>
+                        <TextBlock Text="{Binding ExclusionSizeLimitError}" Foreground="#B42318"
+                                   TextWrapping="Wrap" />
+                        <StackPanel Margin="0,0,0,4">
+                            <Label Target="{Binding ElementName=ExclusionDistanceInput}" Padding="0,0,0,4"
+                                   ToolTip="Расстояние между осями приближённо оценивается по центрам габаритов элементов.">
+                                <TextBlock Text="Допустимое расстояние между осями коммуникаций (R), мм" TextWrapping="Wrap" />
+                            </Label>
+                            <TextBox x:Name="ExclusionDistanceInput" Width="96" HorizontalAlignment="Left"
                                      Text="{Binding ExclusionDistanceMmText, UpdateSourceTrigger=PropertyChanged}"
-                                     ToolTip="Положительное число в миллиметрах. Можно использовать запятую или точку." />
+                                     ToolTip="R, мм. Расстояние приближённо рассчитывается между центрами габаритов." />
                         </StackPanel>
                         <TextBlock Text="{Binding ExclusionDistanceError}" Foreground="#B42318"
                                    TextWrapping="Wrap" />
-                        <TextBlock Text="Измеряется между центрами габаритов, как приближение расстояния между осями. Порог задаёт расстояние для пары труб и радиус поиска соседей. Для сохранения нажмите «Сохранить настройки»."
-                                   TextWrapping="Wrap" Margin="0,0,0,6" />
-                        <CheckBox IsChecked="{Binding IncludeSinglePipeExclusion}" Margin="0,0,0,6">
-                            <TextBlock Text="Также утверждать: одиночная труба ВИС диаметром меньше 50 мм и второй элемент из модели ВИС, если в заданном радиусе нет других труб."
-                                       TextWrapping="Wrap" />
+                        <CheckBox IsChecked="{Binding IncludeSinglePipeExclusion}" Margin="0,0,0,6"
+                                  ToolTip="Включено — одиночный элемент без соседей. Выключено — пара малых элементов ВИС.">
+                            <TextBlock Text="Без соседей" TextWrapping="Wrap" />
                         </CheckBox>
-                        <TextBlock Text="Имя файла модели второго участника должно содержать VK, EOM, SS, OV, ВК, ЕОМ, СС или ОМ без учёта регистра. Код в имени папки или самого элемента не учитывается."
-                                   TextWrapping="Wrap" Margin="0,0,0,6" />
-                        <TextBlock Text="Соседями считаются трубы любого диаметра и раздела из всей открытой модели. Расстояние до соседа, равное указанному порогу или меньше, блокирует правило одиночной трубы; сама труба не учитывается."
-                                   TextWrapping="Wrap" Margin="0,0,0,6" />
-                        <TextBlock Text="Правило пары труб (если опция выше выключена): обе трубы ВИС, категория «Трубы» во вкладке «Объект», диаметр строго меньше 50 мм."
-                                   TextWrapping="Wrap" Margin="0,0,0,6" />
-                        <TextBlock Text="Труба ВИС: во вкладке «Элемент» трубы или её родителей значение содержит VK, EOM, SS, OV, ВК, ЕОМ, СС или ОМ. Регистр не учитывается."
-                                   TextWrapping="Wrap" Margin="0,0,0,6" />
-                        <TextBlock Text="Для пары труб: расстояние между центрами габаритов должно быть строго меньше указанного порога."
-                                   TextWrapping="Wrap" Margin="0,0,0,6" />
-                        <TextBlock Text="Команда меняет только статус на «Утверждено» в выбранных тестах, включая коллизии внутри групп. Утверждённые, устранённые и коллизии с неполными данными пропускаются. Фильтр статусов группировки здесь не применяется."
-                                   TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <StackPanel x:Name="ExclusionRuleDiagram" Margin="0,0,0,8">
+                            <WrapPanel HorizontalAlignment="Left">
+                                <StackPanel x:Name="IsolatedDiagramSection" Width="300" Margin="0,0,16,12"
+                                            ToolTip="Опция включена. Малый элемент ВИС, второй участник из модели ВИС. Любая другая труба, воздуховод, лоток или короб в радиусе R, включая границу, блокирует утверждение.">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <Grid Width="144" Height="132">
+                                                <Image x:Name="IsolatedRuleImage" Source="{StaticResource ExclusionDiagram.Isolated}"
+                                                       AutomationProperties.Name="Малый элемент ВИС. Других инженерных элементов в радиусе R нет." />
+                                                <TextBlock Text="R" FontSize="12" Margin="94,40,0,0"
+                                                           HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" />
+                                            </Grid>
+                                            <TextBlock Text="Нет соседей" TextWrapping="Wrap" TextAlignment="Center" FontSize="12" />
+                                            <TextBlock Text="✓ Утвердить" Foreground="{StaticResource ExclusionDiagram.Approve}" TextAlignment="Center" Margin="0,3,0,0" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <Grid Width="144" Height="132">
+                                                <Image x:Name="NeighborRuleImage" Source="{StaticResource ExclusionDiagram.Neighbor}"
+                                                       AutomationProperties.Name="В радиусе R есть другой инженерный элемент. Коллизия пропускается." />
+                                                <TextBlock Text="R" FontSize="12" Margin="94,68,0,0"
+                                                           HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" />
+                                            </Grid>
+                                            <TextBlock Text="Есть сосед" TextWrapping="Wrap" TextAlignment="Center" FontSize="12" />
+                                            <TextBlock Text="× Пропустить" Foreground="{StaticResource ExclusionDiagram.Skip}" TextAlignment="Center" Margin="0,3,0,0" />
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                                <StackPanel x:Name="PairDiagramSection" Width="300" Margin="0,0,0,12"
+                                            ToolTip="Опция выключена. Оба элемента ВИС проходят допуск своей категории; расстояние между центрами габаритов строго меньше R.">
+                                    <Image x:Name="PairRuleImage" Source="{StaticResource ExclusionDiagram.Pair}" Width="280" Height="132"
+                                           AutomationProperties.Name="Два малых элемента ВИС. Расстояние между центрами меньше R — утвердить. Иначе — пропустить." />
+                                    <TextBlock Text="Между осями &lt; R" TextWrapping="Wrap" TextAlignment="Center" FontSize="12" />
+                                    <TextBlock Text="✓ Утвердить" Foreground="{StaticResource ExclusionDiagram.Approve}" TextAlignment="Center" Margin="0,3,0,0" />
+                                    <TextBlock Text="≥ R → пропустить" FontSize="12" TextAlignment="Center" Margin="0,4,0,0" />
+                                </StackPanel>
+                            </WrapPanel>
+                            <TextBlock Text="d — сечение; R — допустимое расстояние."
+                                       FontSize="12" TextWrapping="Wrap"
+                                       ToolTip="Расстояние между осями приближённо оценивается по центрам габаритов элементов." />
+                        </StackPanel>
                         <Button Content="Утвердить по правилу"
                                 HorizontalAlignment="Left"
                                 Command="{Binding ExcludePipeClashesCommand}" />

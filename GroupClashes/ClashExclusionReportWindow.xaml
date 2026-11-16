@@ -1,0 +1,58 @@
+<Window x:Class="SmartGroupClashes.ClashExclusionReportWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Результат утверждения — пропущенные коллизии"
+        Width="1100" Height="700" MinWidth="600" MinHeight="420"
+        WindowStartupLocation="CenterScreen" Background="#F4F7FB" FontFamily="Segoe UI">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/SmartGroupClashes;component/Styles/SmartPluginTheme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto" Margin="0,0,0,12">
+            <TextBlock Text="{Binding SummaryText}" TextWrapping="Wrap" />
+        </ScrollViewer>
+        <StackPanel Grid.Row="1" Margin="0,0,0,8">
+            <TextBlock Text="Пропущенные коллизии последнего запуска" FontWeight="SemiBold" FontSize="16" />
+            <Label Content="Поиск по проверке, коллизии, группе, статусу, причине или ID:" Target="{Binding ElementName=ReportSearch}" Padding="0,4,0,4" />
+            <TextBox x:Name="ReportSearch" Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged, Delay=250}" />
+            <TextBlock Text="{Binding CountText}" Margin="0,6,0,0" />
+        </StackPanel>
+        <DataGrid x:Name="SkippedClashesGrid" Grid.Row="2" ItemsSource="{Binding SkippedClashes}"
+                  AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
+                  SelectionMode="Extended" SelectionUnit="FullRow" ClipboardCopyMode="IncludeHeader"
+                  EnableRowVirtualization="True" EnableColumnVirtualization="True"
+                  ScrollViewer.CanContentScroll="True" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                  ScrollViewer.HorizontalScrollBarVisibility="Auto" MinRowHeight="28">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Проверка" Binding="{Binding TestName}" Width="180" />
+                <DataGridTextColumn Header="Коллизия" Binding="{Binding ClashName}" Width="180" />
+                <DataGridTextColumn Header="Группа" Binding="{Binding GroupPath}" Width="160" />
+                <DataGridTextColumn Header="Статус" Binding="{Binding Status}" Width="110" />
+                <DataGridTextColumn Header="Причина пропуска" Binding="{Binding Reason}" Width="*" MinWidth="300">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="TextWrapping" Value="Wrap" />
+                            <Setter Property="Padding" Value="4" />
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="ID коллизии" Binding="{Binding ClashId}" Width="260" />
+            </DataGrid.Columns>
+        </DataGrid>
+        <DockPanel Grid.Row="3" Margin="0,12,0,0" LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="Закрыть" IsCancel="True" Click="Close_Click" Margin="12,0,0,0" />
+            <TextBlock Text="Выделите строки и нажмите Ctrl+C для копирования с заголовками. Ctrl+A — выбрать все показанные строки."
+                       TextWrapping="Wrap" VerticalAlignment="Center" />
+        </DockPanel>
+    </Grid>
+</Window>
