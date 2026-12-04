@@ -436,17 +436,73 @@ namespace SmartNavisTools
             }
         }
 
-        /// <summary>Описание из Clash Detective, без Comments.Body и автокомментария Navisworks.</summary>
+        /// <summary>
+        /// Пользовательский текст: Description (после импорта статусов) или Comments.Body.
+        /// Тип проверки («hard» и т.п.) и автокомментарий пересчёта не считаем комментарием.
+        /// </summary>
         private static string ResolveDescription(ClashResult result)
         {
             string description = SafeDescription(result);
-            if (string.IsNullOrWhiteSpace(description))
-                return string.Empty;
+            if (!string.IsNullOrWhiteSpace(description)
+                && !ClashAutoResolveComment.IsMatch(description)
+                && !IsDefaultClashTypeDescription(description))
+            {
+                return description;
+            }
 
-            if (ClashAutoResolveComment.IsMatch(description))
-                return string.Empty;
+            string fromComments = SafeCommentBodies(result);
+            if (!string.IsNullOrWhiteSpace(fromComments))
+                return fromComments;
 
-            return description;
+            return string.Empty;
+        }
+
+        /// <summary>Склеивает непустые Comments.Body, без автокомментария пересчёта.</summary>
+        private static string SafeCommentBodies(ClashResult result)
+        {
+            try
+            {
+                if (result == null || result.Comments == null || result.Comments.Count == 0)
+                    return string.Empty;
+
+                var bodies = new List<string>();
+                foreach (Comment comment in result.Comments)
+                {
+                    if (comment == null)
+                        continue;
+
+                    string body = comment.Body;
+                    if (string.IsNullOrWhiteSpace(body) || ClashAutoResolveComment.IsMatch(body))
+                        continue;
+
+                    bodies.Add(body.Trim());
+                }
+
+                return bodies.Count == 0
+                    ? string.Empty
+                    : string.Join(Environment.NewLine, bodies);
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        /// <summary>Дефолтное Description = тип теста Clash Detective, не пользовательский комментарий.</summary>
+        private static bool IsDefaultClashTypeDescription(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return true;
+
+            string trimmed = text.Trim();
+            return string.Equals(trimmed, "hard", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "clearance", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "duplicate", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "soft", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "жёсткая", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "жесткая", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "зазор", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "дубликат", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>Описание пересечения в сетке Clash Detective.</summary>

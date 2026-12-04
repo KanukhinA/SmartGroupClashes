@@ -10,9 +10,9 @@ using Autodesk.Navisworks.Api.Clash;
 namespace SmartNavisTools
 {
     /// <summary>
-    /// Импорт Clash Report XML и обновление статусов, описания и утвердившего в Clash Detective.
-    /// Reviewed («Исправлено») и Resolved («Исправленный») при подгрузке не заменяются;
-    /// New/Active из XML игнорируются.
+    /// Импорт Clash Report XML и обновление статусов, описания/комментариев и утвердившего в Clash Detective.
+    /// Reviewed («Исправлено») и Resolved («Исправленный»): статус при подгрузке не заменяется,
+    /// описание и Comments из XML всё равно применяются; New/Active из XML игнорируются.
     /// </summary>
     internal static class ClashStatusUpdaterLogic
     {
@@ -221,13 +221,12 @@ namespace SmartNavisTools
                 {
                     try
                     {
-                        ClashResultXmlData xmlData = ParseResultElement(resultElement);
-                        if (string.Equals(NormalizeStatusCode(xmlData.Status), "resolved", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        UpdateMatchingResult(testsData, matchingTest, xmlData);
+                        // resolved из XML не меняет статус (ShouldIgnoreXmlStatus / ShouldPreserve),
+                        // но описание и Comments всё равно подтягиваем.
+                        UpdateMatchingResult(
+                            testsData,
+                            matchingTest,
+                            ParseResultElement(resultElement));
                     }
                     catch
                     {
@@ -356,7 +355,10 @@ namespace SmartNavisTools
 
         /// <summary>
         /// Обновляет найденное пересечение: статус (только Reviewed/Approved),
-        /// описание и утвердившего. Resolved и уже выставленный Reviewed («Исправлено») не трогаем.
+        /// описание/комментарии и утвердившего.
+        /// Resolved и уже выставленный Reviewed («Исправлено»): статус не меняем,
+        /// но описание и комментарии из XML всё равно подтягиваем — иначе после
+        /// выгрузки нового отчёта Comments пустые.
         /// </summary>
         private static void UpdateMatchingResult(
             DocumentClashTests testsData,
@@ -365,13 +367,6 @@ namespace SmartNavisTools
         {
             IClashResult clashResult = FindClashResult(testsData, test, xmlData.Name, xmlData.Guid);
             if (clashResult == null)
-            {
-                return;
-            }
-
-            // Исправленный (Resolved) и Проверенный / «Исправлено» (Reviewed): статус не меняем.
-            // Описание и «утвердил» для них тоже не перезаписываем.
-            if (ShouldPreserveExistingStatus(clashResult))
             {
                 return;
             }
@@ -386,10 +381,7 @@ namespace SmartNavisTools
 
             try
             {
-                if (!string.IsNullOrWhiteSpace(xmlData.Description))
-                {
-                    testsData.TestsEditResultDescription(clashResult, xmlData.Description);
-                }
+                ApplyDescriptionAndComments(testsData, clashResult, xmlData.Description);
             }
             catch
             {
@@ -404,6 +396,51 @@ namespace SmartNavisTools
             }
             catch
             {
+            }
+        }
+
+        /// <summary>
+        /// Пишет текст и в Description (колонка Clash Detective / снимок в БД),
+        /// и в Comments (то, что Native Write Report кладёт в &lt;comments&gt;/&lt;body&gt;).
+        /// Раньше писали только Description — в новых XML-отчётах комментарии пропадали.
+        /// </summary>
+        private static void ApplyDescriptionAndComments(
+            DocumentClashTests testsData,
+            IClashResult clashResult,
+            string description)
+        {
+            if (string.IsNullOrWhiteSpace(description))
+            {
+                return;
+            }
+
+            testsData.TestsEditResultDescription(clashResult, description);
+
+            var comments = new CommentCollection();
+            string[] bodies = description.Split(
+                new[] { "\r\n", "\n" },
+                StringSplitOptions.RemoveEmptyEntries);
+            if (bodies.Length == 0)
+            {
+                comments.Add(new Comment(description.Trim(), CommentStatus.Active));
+            }
+            else
+            {
+                foreach (string body in bodies)
+                {
+                    string trimmed = body.Trim();
+                    if (string.IsNullOrWhiteSpace(trimmed) || ClashAutoResolveComment.IsMatch(trimmed))
+                    {
+                        continue;
+                    }
+
+                    comments.Add(new Comment(trimmed, CommentStatus.Active));
+                }
+            }
+
+            if (comments.Count > 0)
+            {
+                testsData.TestsEditResultComments(clashResult, comments);
             }
         }
 
