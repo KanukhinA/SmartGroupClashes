@@ -2,11 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows;
-using System.Windows.Data;
 using IOPath = System.IO.Path;
 
 using Autodesk.Navisworks.Api;
@@ -27,6 +27,12 @@ namespace SmartGroupClashes.ViewModels
         private bool _keepExistingGroups;
         private bool _skipFixedGroups = true;
         private bool _includeSinglePipeExclusion = true;
+        private string _exclusionDistanceMmText = PipeExclusionRule.DefaultDistanceMm.ToString(CultureInfo.InvariantCulture);
+        private string _pipeSizeLimitMmText = PipeExclusionRule.DefaultSizeLimitMm.ToString(CultureInfo.InvariantCulture);
+        private string _ductSizeLimitMmText = PipeExclusionRule.DefaultSizeLimitMm.ToString(CultureInfo.InvariantCulture);
+        private string _cableTraySizeLimitMmText = PipeExclusionRule.DefaultSizeLimitMm.ToString(CultureInfo.InvariantCulture);
+        private string _boxSizeLimitMmText = PipeExclusionRule.DefaultSizeLimitMm.ToString(CultureInfo.InvariantCulture);
+        private string _exclusionConfigurationStatus = string.Empty;
         private bool _analyzeNewStatus = true;
         private bool _analyzeActiveStatus = true;
         private bool _analyzeReviewedStatus = true;
@@ -47,13 +53,20 @@ namespace SmartGroupClashes.ViewModels
         private bool _areComboBoxesEnabled;
         private bool _isApplyingSettings;
         private string _loadedSettingsDocumentKey;
+        private string _testsLoadError = string.Empty;
+        private string _testsLoadStatus = string.Empty;
+        private Document _subscribedDocument;
+        private DocumentClashTests _subscribedTests;
+        private bool _refreshPending;
+        private bool _isReloading;
 
-        private ICollectionView _clashTestsView;
+        private readonly List<ClashTestTreeNode> _allTreeRoots = new List<ClashTestTreeNode>();
 
         /// <summary>Создаёт ViewModel, заполняет коллекции и подписывается на события документа.</summary>
         public SmartGroupClashesViewModel()
         {
             ClashTests = new ObservableCollection<ClashTestItemViewModel>();
+            ClashTestTree = new ObservableCollection<ClashTestTreeNode>();
             GroupByList = new ObservableCollection<GroupingModeOption>();
             GroupThenList = new ObservableCollection<GroupingModeOption>();
             GroupThirdList = new ObservableCollection<GroupingModeOption>();
@@ -66,21 +79,40 @@ namespace SmartGroupClashes.ViewModels
 
             GroupCommand = new RelayCommand(ExecuteGroup, () => CanGroup);
             UngroupCommand = new RelayCommand(ExecuteUngroup, () => CanUngroup);
-            ExcludePipeClashesCommand = new RelayCommand(ExecuteExcludePipeClashes, () => CanUngroup);
+            ExcludePipeClashesCommand = new RelayCommand(ExecuteExcludePipeClashes,
+                () => CanUngroup && IsExclusionDistanceValid && IsExclusionSizeLimitValid);
             SaveSettingsCommand = new RelayCommand(ExecuteSaveSettings);
+            SaveExclusionConfigurationCommand = new RelayCommand(ExecuteSaveExclusionConfiguration);
+            LoadExclusionConfigurationCommand = new RelayCommand(ExecuteLoadExclusionConfiguration);
             SelectAllTestsCommand = new RelayCommand(ExecuteSelectAll);
             ClearSelectionCommand = new RelayCommand(ExecuteClearSelection);
+            ExpandTreeCommand = new RelayCommand(() => SetTreeExpanded(true));
+            CollapseTreeCommand = new RelayCommand(() => SetTreeExpanded(false));
+            RefreshTestsCommand = new RelayCommand(RegisterChanges);
 
             RegisterChanges();
 
-            _clashTestsView = CollectionViewSource.GetDefaultView(ClashTests);
-            _clashTestsView.Filter = FilterClashTests;
         }
 
         #region Коллекции
 
         /// <summary>Тесты коллизий текущего документа.</summary>
         public ObservableCollection<ClashTestItemViewModel> ClashTests { get; }
+
+        /// <summary>Видимые ветви проверок, сгруппированных по паре разделов в начале имени.</summary>
+        public ObservableCollection<ClashTestTreeNode> ClashTestTree { get; }
+
+        public string TestsLoadError
+        {
+            get { return _testsLoadError; }
+            private set { SetProperty(ref _testsLoadError, value); }
+        }
+
+        public string TestsLoadStatus
+        {
+            get { return _testsLoadStatus; }
+            private set { SetProperty(ref _testsLoadStatus, value); }
+        }
 
         /// <summary>Варианты режима «Группировать по».</summary>
         public ObservableCollection<GroupingModeOption> GroupByList { get; }
@@ -106,7 +138,7 @@ namespace SmartGroupClashes.ViewModels
             {
                 if (SetProperty(ref _filterText, value))
                 {
-                    _clashTestsView?.Refresh();
+                    RefreshClashTestTree();
                 }
             }
         }
@@ -176,13 +208,104 @@ namespace SmartGroupClashes.ViewModels
             }
         }
 
-        /// <summary>Утверждать коллизию малой трубы ВИС, если в радиусе 200 мм нет других труб.</summary>
+        /// <summary>Утверждать коллизию изолированного малого элемента ВИС с элементом модели ВИС.</summary>
         public bool IncludeSinglePipeExclusion
         {
             get { return _includeSinglePipeExclusion; }
             set
             {
                 if (SetProperty(ref _includeSinglePipeExclusion, value)) OnSettingChanged();
+            }
+        }
+
+        /// <summary>Общий порог расстояния для пары элементов и радиуса поиска соседей, в миллиметрах.</summary>
+        public string ExclusionDistanceMmText
+        {
+            get { return _exclusionDistanceMmText; }
+            set
+            {
+                if (SetProperty(ref _exclusionDistanceMmText, value))
+                {
+                    OnPropertyChanged(nameof(IsExclusionDistanceValid));
+                    OnPropertyChanged(nameof(ExclusionDistanceError));
+                    ExcludePipeClashesCommand?.RaiseCanExecuteChanged();
+                    OnSettingChanged();
+                }
+            }
+        }
+
+        public bool IsExclusionDistanceValid
+        {
+            get { double distance; return PipeExclusionRule.TryParseDistanceMm(_exclusionDistanceMmText, out distance); }
+        }
+
+        public string ExclusionDistanceError => IsExclusionDistanceValid ? string.Empty
+            : "Введите положительное расстояние в мм, например 200 или 150,5.";
+
+        public string ExclusionConfigurationStatus
+        {
+            get { return _exclusionConfigurationStatus; }
+            private set { SetProperty(ref _exclusionConfigurationStatus, value); }
+        }
+
+        public string PipeSizeLimitMmText
+        {
+            get { return _pipeSizeLimitMmText; }
+            set { SetSizeLimit(ref _pipeSizeLimitMmText, value, nameof(PipeSizeLimitMmText)); }
+        }
+
+        public string DuctSizeLimitMmText
+        {
+            get { return _ductSizeLimitMmText; }
+            set { SetSizeLimit(ref _ductSizeLimitMmText, value, nameof(DuctSizeLimitMmText)); }
+        }
+
+        public string CableTraySizeLimitMmText
+        {
+            get { return _cableTraySizeLimitMmText; }
+            set { SetSizeLimit(ref _cableTraySizeLimitMmText, value, nameof(CableTraySizeLimitMmText)); }
+        }
+
+        public string BoxSizeLimitMmText
+        {
+            get { return _boxSizeLimitMmText; }
+            set { SetSizeLimit(ref _boxSizeLimitMmText, value, nameof(BoxSizeLimitMmText)); }
+        }
+
+        private void SetSizeLimit(ref string field, string value, string propertyName)
+        {
+            if (!SetProperty(ref field, value, propertyName)) return;
+            OnPropertyChanged(nameof(IsExclusionSizeLimitValid));
+            OnPropertyChanged(nameof(ExclusionSizeLimitError));
+            ExcludePipeClashesCommand?.RaiseCanExecuteChanged();
+            OnSettingChanged();
+        }
+
+        private bool TryReadSizeLimits(out MepSizeLimits limits)
+        {
+            return MepSizeLimits.TryParse(_pipeSizeLimitMmText, _ductSizeLimitMmText,
+                _cableTraySizeLimitMmText, _boxSizeLimitMmText, out limits);
+        }
+
+        public bool IsExclusionSizeLimitValid
+        {
+            get { MepSizeLimits limits; return TryReadSizeLimits(out limits); }
+        }
+
+        public string ExclusionSizeLimitError
+        {
+            get
+            {
+                var errors = new List<string>();
+                string[] names = { "Трубы", "Воздуховоды", "Лотки", "Короба" };
+                string[] values = { _pipeSizeLimitMmText, _ductSizeLimitMmText, _cableTraySizeLimitMmText, _boxSizeLimitMmText };
+                for (int i = 0; i < names.Length; i++)
+                {
+                    double ignored;
+                    if (!PipeExclusionRule.TryParseSizeLimitMm(values[i], out ignored))
+                        errors.Add(names[i] + ": введите положительный размер в мм, например 50 или 100,5.");
+                }
+                return string.Join("\n", errors);
             }
         }
 
@@ -389,17 +512,23 @@ namespace SmartGroupClashes.ViewModels
         /// <summary>Команда снятия группировки.</summary>
         public RelayCommand UngroupCommand { get; }
 
-        /// <summary>Утверждает коллизии труб ВИС по диаметру и расстоянию между центрами габаритов.</summary>
+        /// <summary>Утверждает коллизии элементов ВИС по сечению и расстоянию между центрами габаритов.</summary>
         public RelayCommand ExcludePipeClashesCommand { get; }
 
         /// <summary>Команда сохранения настроек.</summary>
         public RelayCommand SaveSettingsCommand { get; }
+        public RelayCommand SaveExclusionConfigurationCommand { get; }
+        public RelayCommand LoadExclusionConfigurationCommand { get; }
 
         /// <summary>Команда «Выбрать всё».</summary>
         public RelayCommand SelectAllTestsCommand { get; }
 
         /// <summary>Команда «Снять выбор».</summary>
         public RelayCommand ClearSelectionCommand { get; }
+
+        public RelayCommand ExpandTreeCommand { get; }
+        public RelayCommand CollapseTreeCommand { get; }
+        public RelayCommand RefreshTestsCommand { get; }
 
         #endregion
 
@@ -408,47 +537,84 @@ namespace SmartGroupClashes.ViewModels
         /// <summary>Подписывается на изменения документа и обновляет данные в UI.</summary>
         private void RegisterChanges()
         {
+            UnRegisterChanges();
+            NavisworksApplication.MainDocumentChanged += DocumentSource_Changed;
+            NavisworksApplication.Idle += Application_Idle;
             try
             {
-                NavisworksApplication.MainDocument.Database.Changed += DocumentClashTests_Changed;
-                DocumentClashTests dct = NavisworksApplication.MainDocument.GetClash().TestsData;
-                dct.Changed += DocumentClashTests_Changed;
+                _subscribedDocument = NavisworksApplication.MainDocument;
+                if (_subscribedDocument != null)
+                {
+                    _subscribedDocument.FileNameChanged += DocumentSource_Changed;
+                    _subscribedDocument.Models.CollectionChanged += DocumentSource_Changed;
+                    _subscribedDocument.Database.Changed += DocumentClashTests_Changed;
+                    _subscribedTests = _subscribedDocument.GetClash()?.TestsData;
+                    if (_subscribedTests != null) _subscribedTests.Changed += DocumentClashTests_Changed;
+                }
             }
             catch (Exception)
             {
                 // Документ ещё не загружен
             }
 
-            GetClashTests();
-            CheckPlugin();
-            LoadComboBox();
-            TryLoadSettingsForCurrentDocument();
+            ReloadPanel();
         }
 
         /// <summary>Отписывается от событий документа.</summary>
         private void UnRegisterChanges()
         {
+            NavisworksApplication.MainDocumentChanged -= DocumentSource_Changed;
+            NavisworksApplication.Idle -= Application_Idle;
             try
             {
-                NavisworksApplication.MainDocument.Database.Changed -= DocumentClashTests_Changed;
-                DocumentClashTests dct = NavisworksApplication.MainDocument.GetClash().TestsData;
-                dct.Changed -= DocumentClashTests_Changed;
+                if (_subscribedDocument != null)
+                {
+                    _subscribedDocument.FileNameChanged -= DocumentSource_Changed;
+                    _subscribedDocument.Models.CollectionChanged -= DocumentSource_Changed;
+                    _subscribedDocument.Database.Changed -= DocumentClashTests_Changed;
+                }
             }
             catch (Exception)
             {
                 // Игнорируем ошибку при отписке
             }
+            try { if (_subscribedTests != null) _subscribedTests.Changed -= DocumentClashTests_Changed; }
+            catch (Exception) { }
+            _subscribedDocument = null;
+            _subscribedTests = null;
         }
 
         /// <summary>Обработчик изменений в документе: обновляет все данные.</summary>
         private void DocumentClashTests_Changed(object sender, EventArgs e)
         {
-            GetClashTests();
-            CheckPlugin();
-            LoadComboBox();
-            TryLoadSettingsForCurrentDocument();
-            _clashTestsView?.Refresh();
-            UpdateSelectionSummary();
+            ReloadPanel();
+        }
+
+        private void DocumentSource_Changed(object sender, EventArgs e)
+        {
+            _refreshPending = true;
+        }
+
+        private void Application_Idle(object sender, EventArgs e)
+        {
+            if (!_refreshPending || _isReloading) return;
+            _refreshPending = false;
+            RegisterChanges();
+        }
+
+        private void ReloadPanel()
+        {
+            if (_isReloading) { _refreshPending = true; return; }
+            _isReloading = true;
+            try
+            {
+                GetClashTests();
+                CheckPlugin();
+                LoadComboBox();
+                TryLoadSettingsForCurrentDocument();
+                UpdateSelectionSummary();
+            }
+            finally { _isReloading = false; }
         }
 
         #endregion
@@ -458,32 +624,45 @@ namespace SmartGroupClashes.ViewModels
         /// <summary>Загружает тесты коллизий из текущего документа.</summary>
         private void GetClashTests()
         {
+            var selectedKeys = new HashSet<string>(ClashTests.Where(t => t.IsSelected).Select(t => t.SelectionKey),
+                StringComparer.Ordinal);
+            var expanded = _allTreeRoots.SelectMany(root => root.AllNodes()).Where(node => node.IsGroup)
+                .ToDictionary(node => node.Key, node => node.IsExpanded);
+            foreach (ClashTestTreeNode root in _allTreeRoots) root.Dispose();
+            _allTreeRoots.Clear();
             foreach (var item in ClashTests)
             {
                 item.PropertyChanged -= ClashTestItem_PropertyChanged;
             }
 
             ClashTests.Clear();
+            TestsLoadError = string.Empty;
 
             try
             {
-                DocumentClashTests dct = NavisworksApplication.MainDocument.GetClash().TestsData;
-                foreach (SavedItem savedItem in dct.Tests)
+                DocumentClashTests dct = NavisworksApplication.MainDocument?.GetClash()?.TestsData;
+                ClashTestCatalog catalog = ClashTestCatalog.Read(dct?.Tests, selectedKeys);
+                foreach (ClashTestItemViewModel vm in catalog.Items)
                 {
-                    if (savedItem.GetType() == typeof(ClashTest))
-                    {
-                        var vm = new ClashTestItemViewModel(savedItem as ClashTest);
-                        vm.PropertyChanged += ClashTestItem_PropertyChanged;
-                        ClashTests.Add(vm);
-                    }
+                    vm.PropertyChanged += ClashTestItem_PropertyChanged;
+                    ClashTests.Add(vm);
                 }
+                if (catalog.Errors.Count > 0)
+                    TestsLoadError = $"Не удалось прочитать проверок: {catalog.Errors.Count}. {catalog.Errors[0]}";
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Документ не открыт или нет тестов
+                TestsLoadError = "Ошибка загрузки проверок: " + ex.Message;
             }
 
-            _clashTestsView?.Refresh();
+            _allTreeRoots.AddRange(ClashTestTreeBuilder.Build(ClashTests));
+            foreach (ClashTestTreeNode node in _allTreeRoots.SelectMany(root => root.AllNodes()).Where(node => node.IsGroup))
+            {
+                bool wasExpanded;
+                if (expanded.TryGetValue(node.Key, out wasExpanded)) node.IsExpanded = wasExpanded;
+            }
+            RefreshClashTestTree();
+            UpdateSelectionSummary();
         }
 
         /// <summary>Заполняет комбобоксы режимов группировки.</summary>
@@ -552,21 +731,20 @@ namespace SmartGroupClashes.ViewModels
 
         #region Фильтрация
 
-        /// <summary>Фильтр списка тестов: совпадение по имени с учётом текста поиска.</summary>
-        private bool FilterClashTests(object item)
+        /// <summary>Фильтрует листья дерева, сохраняя их родительские группы и выбранность скрытых тестов.</summary>
+        private void RefreshClashTestTree()
         {
-            if (string.IsNullOrWhiteSpace(_filterText))
-            {
-                return true;
-            }
+            ClashTestTree.Clear();
+            foreach (ClashTestTreeNode root in _allTreeRoots)
+                if (root.ApplyFilter((_filterText ?? string.Empty).Trim())) ClashTestTree.Add(root);
+            TestsLoadStatus = $"Загружено проверок: {ClashTests.Count}; показано: "
+                + ClashTestTree.Sum(root => root.VisibleTests().Count());
+        }
 
-            var clashTest = item as ClashTestItemViewModel;
-            if (clashTest == null)
-            {
-                return false;
-            }
-
-            return clashTest.DisplayName.IndexOf(_filterText.Trim(), StringComparison.OrdinalIgnoreCase) >= 0;
+        private void SetTreeExpanded(bool expanded)
+        {
+            foreach (ClashTestTreeNode node in _allTreeRoots.SelectMany(root => root.AllNodes()).Where(node => node.IsGroup))
+                node.IsExpanded = expanded;
         }
 
         #endregion
@@ -834,26 +1012,46 @@ namespace SmartGroupClashes.ViewModels
 
         private void ExecuteExcludePipeClashes()
         {
-            var selectedTests = ClashTests.Where(t => t.IsSelected).Select(t => t.ClashTest).ToList();
+            MepSizeLimits sizeLimits;
+            if (!TryReadSizeLimits(out sizeLimits))
+            {
+                MessageBox.Show(ExclusionSizeLimitError, "SmartGroupClashes",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            double distanceMm;
+            if (!PipeExclusionRule.TryParseDistanceMm(_exclusionDistanceMmText, out distanceMm))
+            {
+                MessageBox.Show(ExclusionDistanceError, "SmartGroupClashes",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var selectedItems = ClashTests.Where(t => t.IsSelected).ToList();
+            var selectedTests = selectedItems.Select(t => t.ClashTest).ToList();
             if (selectedTests.Count == 0) return;
-            var selectedGuids = new HashSet<Guid>(selectedTests.Select(t => t.Guid));
+            var selectedKeys = new HashSet<string>(selectedItems.Select(t => t.SelectionKey), StringComparer.Ordinal);
 
             UnRegisterChanges();
             try
             {
-                PipeClashExclusion.Summary summary = PipeClashExclusion.Apply(
-                    NavisworksApplication.MainDocument, selectedTests, IncludeSinglePipeExclusion);
-                MessageBox.Show(
-                    $"Проверено коллизий: {summary.Examined}\n"
+                ClashExclusionSummary summary = PipeClashExclusion.Apply(
+                    NavisworksApplication.MainDocument, selectedTests, IncludeSinglePipeExclusion, distanceMm, sizeLimits);
+                string reportText =
+                    $"Допуски сечения, мм (строго меньше): трубы {sizeLimits.PipeMm:G}; воздуховоды {sizeLimits.DuctMm:G}; лотки {sizeLimits.CableTrayMm:G}; короба {sizeLimits.BoxMm:G}\n"
+                    + $"Допустимое расстояние: {distanceMm:G} мм\n"
+                    + $"Проверено коллизий: {summary.Examined}\n"
                     + $"Переведено в «Утверждено»: {summary.Approved}\n"
                     + $"Уже утверждены или устранены: {summary.AlreadyClosed}\n"
                     + $"Пропущено из-за неполных данных: {summary.MissingData}\n"
                     + $"Не соответствуют правилу: {summary.OutsideRule}\n\n"
                     + summary.DescribeSkips() + "\n\n"
                     + (IncludeSinglePipeExclusion
-                        ? "Труба ВИС меньше 50 мм: в радиусе 200 мм нет других труб любого диаметра. Проверены центры габаритов труб всей модели."
-                        : "Расстояние рассчитано между центрами габаритов труб, а не между осями."),
-                    "Исключение труб ВИС", MessageBoxButton.OK, MessageBoxImage.Information);
+                        ? $"Одиночный элемент ВИС с сечением меньше допуска своей категории и второй участник из модели ВИС: в радиусе {distanceMm:G} мм нет других труб, воздуховодов, лотков или коробов любого размера. Проверены центры габаритов элементов всей модели."
+                        : "Каждый участник проверен по допуску своей категории: диаметр либо обе стороны прямоугольника. Расстояние рассчитано между центрами габаритов, а не между осями.");
+                var report = new ClashExclusionReportWindow(reportText, summary.SkippedClashes);
+                var ownerHandle = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+                if (ownerHandle != IntPtr.Zero) new System.Windows.Interop.WindowInteropHelper(report).Owner = ownerHandle;
+                report.ShowDialog();
             }
             catch (Exception ex)
             {
@@ -863,27 +1061,96 @@ namespace SmartGroupClashes.ViewModels
             finally
             {
                 RegisterChanges();
-                foreach (var item in ClashTests) item.IsSelected = selectedGuids.Contains(item.ClashTest.Guid);
+                foreach (var item in ClashTests) item.IsSelected = selectedKeys.Contains(item.SelectionKey);
                 CheckPlugin();
+            }
+        }
+
+        private void ExecuteSaveExclusionConfiguration()
+        {
+            MepSizeLimits sizes;
+            double distance;
+            if (!TryReadSizeLimits(out sizes) || !PipeExclusionRule.TryParseDistanceMm(_exclusionDistanceMmText, out distance))
+            {
+                MessageBox.Show(string.Join("\n", new[] { ExclusionSizeLimitError, ExclusionDistanceError }.Where(s => !string.IsNullOrEmpty(s))),
+                    "Конфигурация исключений", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "Сохранить конфигурацию исключений", FileName = "Исключения.sgcexclusions.xml",
+                Filter = "Конфигурация исключений (*.sgcexclusions.xml)|*.sgcexclusions.xml",
+                DefaultExt = ".sgcexclusions.xml", AddExtension = true, OverwritePrompt = true,
+            };
+            if (dialog.ShowDialog() != true) return;
+            try
+            {
+                new ExclusionConfiguration(sizes, distance, IncludeSinglePipeExclusion).Save(dialog.FileName);
+                ExclusionConfigurationStatus = "Сохранено: " + IOPath.GetFileName(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось сохранить конфигурацию:\n" + ex.Message, "Конфигурация исключений",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private void ExecuteLoadExclusionConfiguration()
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Загрузить конфигурацию исключений", CheckFileExists = true, Multiselect = false,
+                Filter = "Конфигурация исключений (*.sgcexclusions.xml)|*.sgcexclusions.xml|XML-файлы (*.xml)|*.xml",
+            };
+            if (dialog.ShowDialog() != true) return;
+            try
+            {
+                // Полная проверка файла завершается до изменения любого поля панели.
+                ExclusionConfiguration configuration = ExclusionConfiguration.Load(dialog.FileName);
+                bool wasApplying = _isApplyingSettings;
+                _isApplyingSettings = true;
+                try
+                {
+                    PipeSizeLimitMmText = configuration.SizeLimits.PipeMm.ToString("R", CultureInfo.InvariantCulture);
+                    DuctSizeLimitMmText = configuration.SizeLimits.DuctMm.ToString("R", CultureInfo.InvariantCulture);
+                    CableTraySizeLimitMmText = configuration.SizeLimits.CableTrayMm.ToString("R", CultureInfo.InvariantCulture);
+                    BoxSizeLimitMmText = configuration.SizeLimits.BoxMm.ToString("R", CultureInfo.InvariantCulture);
+                    ExclusionDistanceMmText = configuration.DistanceMm.ToString("R", CultureInfo.InvariantCulture);
+                    IncludeSinglePipeExclusion = configuration.IncludeSingleElement;
+                }
+                finally { _isApplyingSettings = wasApplying; }
+                ExclusionConfigurationStatus = "Загружено: " + IOPath.GetFileName(dialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось загрузить конфигурацию:\n" + ex.Message, "Конфигурация исключений",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
         /// <summary>Сохраняет настройки принудительно.</summary>
         private void ExecuteSaveSettings()
         {
+            if (!IsExclusionSizeLimitValid)
+            {
+                MessageBox.Show(ExclusionSizeLimitError, "SmartGroupClashes",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (!IsExclusionDistanceValid)
+            {
+                MessageBox.Show(ExclusionDistanceError, "SmartGroupClashes",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             SaveCurrentSettingsForDocument(force: true);
         }
 
         /// <summary>Выделяет все видимые тесты.</summary>
         private void ExecuteSelectAll()
         {
-            foreach (var item in ClashTests)
-            {
-                if (_clashTestsView == null || _clashTestsView.Filter == null || _clashTestsView.Filter(item))
-                {
-                    item.IsSelected = true;
-                }
-            }
+            foreach (INumberedClashTestItem item in ClashTestTree.SelectMany(root => root.VisibleTests()))
+                item.IsSelected = true;
         }
 
         /// <summary>Снимает выбор со всех тестов.</summary>
@@ -933,6 +1200,14 @@ namespace SmartGroupClashes.ViewModels
 
         #region Настройки (загрузка/сохранение)
 
+        private void LoadSizeLimits(IDictionary<string, string> settings)
+        {
+            PipeSizeLimitMmText = MepSizeLimits.ReadSetting(settings, MepSizeLimits.PipeKey);
+            DuctSizeLimitMmText = MepSizeLimits.ReadSetting(settings, MepSizeLimits.DuctKey);
+            CableTraySizeLimitMmText = MepSizeLimits.ReadSetting(settings, MepSizeLimits.CableTrayKey);
+            BoxSizeLimitMmText = MepSizeLimits.ReadSetting(settings, MepSizeLimits.BoxKey);
+        }
+
         /// <summary>Загружает настройки из cfg-файла для текущего документа.</summary>
         private void TryLoadSettingsForCurrentDocument()
         {
@@ -950,6 +1225,13 @@ namespace SmartGroupClashes.ViewModels
             string cfgPath = GetSettingsFilePath(documentKey);
             if (!File.Exists(cfgPath))
             {
+                _isApplyingSettings = true;
+                try
+                {
+                    ExclusionDistanceMmText = PipeExclusionRule.DefaultDistanceMm.ToString(CultureInfo.InvariantCulture);
+                    LoadSizeLimits(new Dictionary<string, string>());
+                }
+                finally { _isApplyingSettings = false; }
                 _loadedSettingsDocumentKey = documentKey;
                 return;
             }
@@ -961,6 +1243,10 @@ namespace SmartGroupClashes.ViewModels
                 KeepExistingGroups = ParseBool(map, "KeepExistingGroups", false);
                 SkipFixedGroups = ParseBool(map, "SkipFixedGroups", true);
                 IncludeSinglePipeExclusion = ParseBool(map, "IncludeSinglePipeExclusion", true);
+                ExclusionDistanceMmText = map.ContainsKey("ExclusionDistanceMm")
+                    ? ParseText(map, "ExclusionDistanceMm")
+                    : PipeExclusionRule.DefaultDistanceMm.ToString(CultureInfo.InvariantCulture);
+                LoadSizeLimits(map);
                 AnalyzeNewStatus = ParseBool(map, "AnalyzeStatusNew", true);
                 AnalyzeActiveStatus = ParseBool(map, "AnalyzeStatusActive", true);
                 AnalyzeReviewedStatus = ParseBool(map, "AnalyzeStatusReviewed", true);
@@ -1004,6 +1290,11 @@ namespace SmartGroupClashes.ViewModels
                 return;
             }
 
+            double distanceMm;
+            if (!PipeExclusionRule.TryParseDistanceMm(_exclusionDistanceMmText, out distanceMm)) return;
+            MepSizeLimits sizeLimits;
+            if (!TryReadSizeLimits(out sizeLimits)) return;
+
             string documentKey = GetCurrentDocumentSettingsKey();
             if (string.IsNullOrWhiteSpace(documentKey))
             {
@@ -1029,6 +1320,11 @@ namespace SmartGroupClashes.ViewModels
                     "KeepExistingGroups=" + (_keepExistingGroups ? "true" : "false"),
                     "SkipFixedGroups=" + (_skipFixedGroups ? "true" : "false"),
                     "IncludeSinglePipeExclusion=" + (_includeSinglePipeExclusion ? "true" : "false"),
+                    "ExclusionDistanceMm=" + distanceMm.ToString("R", CultureInfo.InvariantCulture),
+                    MepSizeLimits.PipeKey + "=" + sizeLimits.PipeMm.ToString("R", CultureInfo.InvariantCulture),
+                    MepSizeLimits.DuctKey + "=" + sizeLimits.DuctMm.ToString("R", CultureInfo.InvariantCulture),
+                    MepSizeLimits.CableTrayKey + "=" + sizeLimits.CableTrayMm.ToString("R", CultureInfo.InvariantCulture),
+                    MepSizeLimits.BoxKey + "=" + sizeLimits.BoxMm.ToString("R", CultureInfo.InvariantCulture),
                     "AnalyzeStatusNew=" + (_analyzeNewStatus ? "true" : "false"),
                     "AnalyzeStatusActive=" + (_analyzeActiveStatus ? "true" : "false"),
                     "AnalyzeStatusReviewed=" + (_analyzeReviewedStatus ? "true" : "false"),

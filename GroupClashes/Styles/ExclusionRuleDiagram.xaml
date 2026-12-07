@@ -1,0 +1,88 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="/SmartGroupClashes;component/Styles/SmartPluginTheme.xaml" />
+    </ResourceDictionary.MergedDictionaries>
+    <SolidColorBrush x:Key="ExclusionDiagram.Approve" Color="#19734B" />
+    <SolidColorBrush x:Key="ExclusionDiagram.Skip" Color="#B42318" />
+    <Pen x:Key="ExclusionDiagram.ElementPen" Brush="{StaticResource PluginBrush.Primary}" Thickness="2" />
+    <Pen x:Key="ExclusionDiagram.InnerPen" Brush="{StaticResource PluginBrush.Primary}" Thickness="1" />
+    <Pen x:Key="ExclusionDiagram.LinePen" Brush="{StaticResource PluginBrush.Muted}" Thickness="1" />
+
+    <DrawingGroup x:Key="ExclusionDiagram.EmptyRadiusDrawing">
+        <GeometryDrawing Brush="Transparent" Geometry="M0,0 H120 V132 H0 Z" />
+        <GeometryDrawing>
+            <GeometryDrawing.Pen>
+                <Pen Brush="{StaticResource PluginBrush.Muted}" Thickness="1">
+                    <Pen.DashStyle><DashStyle Dashes="4 4" /></Pen.DashStyle>
+                </Pen>
+            </GeometryDrawing.Pen>
+            <GeometryDrawing.Geometry><EllipseGeometry Center="60,62" RadiusX="47" RadiusY="47" /></GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Pen="{StaticResource ExclusionDiagram.LinePen}" Geometry="M60,62 H107" />
+        <GeometryDrawing Brush="{StaticResource PluginBrush.Card}" Pen="{StaticResource ExclusionDiagram.ElementPen}">
+            <GeometryDrawing.Geometry><EllipseGeometry Center="60,62" RadiusX="12" RadiusY="12" /></GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Pen="{StaticResource ExclusionDiagram.InnerPen}">
+            <GeometryDrawing.Geometry><EllipseGeometry Center="60,62" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="{StaticResource PluginBrush.Foreground}">
+            <GeometryDrawing.Geometry><EllipseGeometry Center="60,62" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry>
+        </GeometryDrawing>
+    </DrawingGroup>
+
+    <DrawingImage x:Key="ExclusionDiagram.Isolated">
+        <DrawingImage.Drawing><StaticResource ResourceKey="ExclusionDiagram.EmptyRadiusDrawing" /></DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="ExclusionDiagram.Neighbor">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="Transparent" Geometry="M0,0 H120 V132 H0 Z" />
+                <GeometryDrawing>
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="{StaticResource PluginBrush.Muted}" Thickness="1">
+                            <Pen.DashStyle><DashStyle Dashes="4 4" /></Pen.DashStyle>
+                        </Pen>
+                    </GeometryDrawing.Pen>
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="60,62" RadiusX="47" RadiusY="47" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Pen="{StaticResource ExclusionDiagram.LinePen}" Geometry="M60,62 H107" />
+                <GeometryDrawing Brush="{StaticResource PluginBrush.Card}" Pen="{StaticResource ExclusionDiagram.ElementPen}">
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="60,62" RadiusX="12" RadiusY="12" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Pen="{StaticResource ExclusionDiagram.InnerPen}">
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="60,62" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource PluginBrush.Foreground}">
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="60,62" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource PluginBrush.Inset}" Pen="{StaticResource ExclusionDiagram.LinePen}" Geometry="M70,31 H96 V47 H70 Z" />
+                <GeometryDrawing Brush="{StaticResource PluginBrush.Foreground}">
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="83,39" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+    <DrawingImage x:Key="ExclusionDiagram.Pair">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="Transparent" Geometry="M0,0 H280 V132 H0 Z" />
+                <GeometryDrawing Brush="{StaticResource PluginBrush.Card}" Pen="{StaticResource ExclusionDiagram.ElementPen}">
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="70,62" RadiusX="12" RadiusY="12" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Pen="{StaticResource ExclusionDiagram.InnerPen}">
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="70,62" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource PluginBrush.Card}" Pen="{StaticResource ExclusionDiagram.ElementPen}" Geometry="M195,52 H225 V72 H195 Z" />
+                <GeometryDrawing Brush="{StaticResource PluginBrush.Foreground}">
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="70,62" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource PluginBrush.Foreground}">
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="210,62" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Pen="{StaticResource ExclusionDiagram.LinePen}"
+                                 Geometry="M70,81 V112 M210,81 V112 M70,104 H210 M70,104 L76,100 M70,104 L76,108 M210,104 L204,100 M210,104 L204,108" />
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+</ResourceDictionary>

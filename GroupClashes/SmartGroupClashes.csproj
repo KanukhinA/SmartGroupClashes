@@ -281,12 +281,20 @@
     <Compile Include="PipeExclusionRule.cs" />
     <Compile Include="PipeNeighborhoodIndex.cs" />
     <Compile Include="PipeClashExclusion.cs" />
+    <Compile Include="ClashExclusionReport.cs" />
+    <Compile Include="ExclusionConfiguration.cs" />
+    <Compile Include="ClashExclusionReportWindow.xaml.cs">
+      <DependentUpon>ClashExclusionReportWindow.xaml</DependentUpon>
+    </Compile>
     <Compile Include="GroupingModeOption.cs" />
     <Compile Include="Models\CustomClashTest.cs" />
     <Compile Include="ViewModels\ViewModelBase.cs" />
     <Compile Include="ViewModels\RelayCommand.cs" />
     <Compile Include="ViewModels\ClashTestItemViewModel.cs" />
+    <Compile Include="ViewModels\ClashTestTreeNode.cs" />
+    <Compile Include="ViewModels\ClashTestCatalog.cs" />
     <Compile Include="ViewModels\SmartGroupClashesViewModel.cs" />
+    <Compile Include="ViewModels\ClashExclusionReportViewModel.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>
@@ -294,7 +302,15 @@
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
+    <Page Include="ClashExclusionReportWindow.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
     <Page Include="Styles\SmartPluginTheme.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="Styles\ExclusionRuleDiagram.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
